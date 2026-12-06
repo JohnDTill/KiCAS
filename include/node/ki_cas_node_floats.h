@@ -34,6 +34,7 @@ struct FloatNode {
         return reinterpret_cast<const FloatNode&>(metadata);
     }
 };
+static_assert(std::is_standard_layout_v<FloatNode>);
 
 /// Class for interacting with floats
 class Float {

@@ -9,7 +9,7 @@
 #include <numeric>
 #include <utility>
 
-#if defined(_MSC_VER) && defined(_M_X64)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
 #include <intrin.h>
 #endif
 
@@ -23,6 +23,8 @@ static inline std::pair<uint64_t, uint64_t> mul64x64(uint64_t a, uint64_t b) noe
     uint64_t hi;
     const uint64_t lo = _umul128(a, b, &hi);
     return {hi, lo};
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+    return {__umulh(a, b), a * b};
 #else
     const uint64_t a_lo = static_cast<uint32_t>(a);
     const uint64_t a_hi = a >> 32;
@@ -39,22 +41,6 @@ static inline std::pair<uint64_t, uint64_t> mul64x64(uint64_t a, uint64_t b) noe
     const uint64_t lo = (p0 & 0xffffffffull) | (mid << 32);
     return {hi, lo};
 #endif
-}
-
-NativeRational::operator long double() const noexcept {
-    return static_cast<long double>(num) / static_cast<long double>(den);
-}
-
-NativeRational::operator double() const noexcept {
-    return static_cast<double>(num) / static_cast<double>(den);
-}
-
-NativeRational::operator float() const noexcept {
-    return static_cast<float>(num) / static_cast<float>(den);
-}
-
-NativeRational::operator uint64_t() const noexcept {
-    return num / den;
 }
 
 bool operator==(NativeRational a, uint64_t b) noexcept {
@@ -90,11 +76,6 @@ void NativeRational::reduceInPlace() noexcept {
         num /= gcd;
         den /= gcd;
     }
-}
-
-NativeRational NativeRational::reciprocal() const noexcept {
-    assert(num != 0);
-    return NativeRational(den, num);
 }
 
 template<bool typeset_fraction>
@@ -157,7 +138,7 @@ bool write_native_rational_in_decimal_fmt(std::string& str, NativeRational val){
     if(den != 1) return false;
 
     uint64_t scaling;
-    uint64_t num_decimal_places;
+    size_t num_decimal_places;
     if(num_5_factors >= num_2_factors){
         scaling = (1uLL << (num_5_factors - num_2_factors));
         num_decimal_places = num_5_factors;
@@ -169,110 +150,109 @@ bool write_native_rational_in_decimal_fmt(std::string& str, NativeRational val){
     }
 
     uint64_t scaled_num;
-    const uint64_t sze_before_num = str.size();
+    const size_t sze_before_num = str.size();
     if(ckd_mul(&scaled_num, val.num, scaling)) return false;  // Technically writeable, but don't bother with big num expansion
     write_native_int(str, scaled_num);
-    const uint64_t digits_num = str.size() - sze_before_num;
+    const size_t digits_num = str.size() - sze_before_num;
 
     if(digits_num <= num_decimal_places){
-        const size_t pad = static_cast<size_t>(num_decimal_places - digits_num);
-        str.insert(static_cast<size_t>(sze_before_num), 2 + pad, '0');
-        str[static_cast<size_t>(sze_before_num) + 1] = '.';
+        const size_t pad = num_decimal_places - digits_num;
+        str.insert(sze_before_num, 2 + pad, '0');
+        str[sze_before_num + 1] = '.';
     }else{
-        str.insert(str.end()-num_decimal_places, '.');
+        str.insert(str.end() - num_decimal_places, '.');
     }
 
     return true;
 }
 
-bool ckd_strdecimaltail2rat(NativeRational* result, std::string_view str) noexcept {
-    assert(str.at(0) == '.');
-    #ifndef NDEBUG
-    for(uint64_t i = 1; i < str.size(); i++) assert(str[i] >= '0' && str[i] <= '9');
-    #endif
+static void reduce(NativeRational* result, uint64_t num, uint32_t numDenTenFactors, bool numEndsInFive) noexcept {
+    assert(num % 10 != 0 || num == 0);  // String manipulation used to remove trailing zeros, the numerator has no 10 factors
+    assert(numEndsInFive == ((num % 5 == 0) && num != 0));  // Rather check trailing string character than do modulus, but confirm here
+    assert(numDenTenFactors >= 1);
 
-    // Omit trailing zeros
-    uint64_t back_index = str.size()-1;
-    while(str[back_index] == '0') back_index--;
-    if(back_index == 0){
-        // Only trailing zeros
-        result->num = 0;
-        result->den = 1;
-        return false;
-    }
-    const std::string_view digits = str.substr(1, back_index);
-
-    // The denominator has factors (2 * 5)^len(digits)
+    // The denominator has factors (2 * 5)^numDenTenFactors.
     // Because we have eliminated all factors of 10 from the numerator,
     // the common factors are, mutually exclusively:
     //   Instances of 2
     //   Instances of 5
 
-    if(digits.back() == '5'){
-        // Give up if the numerator does not fit.
-        // There are pathological cases where the numerator does not fit but the result would,
-        // but we simply report overflow.
-        uint64_t num;
-        if(digits.size() >= 64 || ckd_str2int(&num, digits)) return true;
+    if(numEndsInFive) {
         num /= 5;
+        uint8_t cnt_den_5_factors = static_cast<uint8_t>(numDenTenFactors - 1);
 
-        uint8_t cnt_den_5_factors = static_cast<uint8_t>(digits.size() - 1);
-        const uint8_t cnt_den_2_factors = static_cast<uint8_t>(digits.size());
-
-        uint64_t num_div_5 = num / 5;
-        uint64_t num_mod_5 = num % 5;
-        while(num_mod_5 == 0){
+        while(cnt_den_5_factors > 0){
+            // Encourage a remdiv op
+            const uint64_t num_div_5 = num / 5;
+            const uint64_t num_mod_5 = num % 5;
+            if(num_mod_5 != 0) break;
             num = num_div_5;
-            assert(cnt_den_5_factors > 0);
             cnt_den_5_factors--;
-            if(cnt_den_5_factors == 0) break;
-
-            num_div_5 = num / 5;
-            num_mod_5 = num % 5;
         }
-        if (cnt_den_5_factors > MAX_NATIVE_POWERS_OF_FIVE) return true;
 
         result->num = num;
-        const uint64_t den_2_factors = (1uLL << cnt_den_2_factors);
+        const uint64_t den_2_factors = (1uLL << numDenTenFactors);
+        assert(cnt_den_5_factors <= MAX_NATIVE_POWERS_OF_FIVE);
         const uint64_t den_5_factors = powers_of_five[cnt_den_5_factors];
 
-        if(sizeof(uint64_t) == 4){
-            // If the numerator fits, the denominator necessarily fits on 32-bit systems
-            //                (2^32 - 1) = 4294967295
-            // The largest denominator is 10000000000 = 10 ^ ⌈log₁₀(2^32 - 1)⌉
-            // and (10 ^ ⌈log₁₀(2^32 - 1)⌉ / 5) < 2^32 - 1
-
-            result->den = knownfit_mul(den_2_factors, den_5_factors);
-            return false;
-        }else{
-            // One division by 5 is not sufficient to guarantee the denominator fits on 64-bit systems
-            //                (2^64 - 1) = 18446744073709551615
-            // The largest denominator is 100000000000000000000
-            // Clearly                     20000000000000000000
-            //                           > 18446744073709551615
-
-            return ckd_mul(&result->den, den_2_factors, den_5_factors);
-        }
+        result->den = knownfit_mul(den_2_factors, den_5_factors);
+    }else if(num == 0) [[unlikely]]{
+        result->num = 0;
+        result->den = 1;
     }else{
-        // Give up if the numerator does not fit.
-        // There are pathological cases where the numerator does not fit but the result would,
-        // but we simply report overflow.
-        uint64_t num;
-        if(digits.size() > MAX_NATIVE_POWERS_OF_FIVE || ckd_str2int(&num, digits)) return true;
-
         const uint8_t cnt_num_2_factors_removed =
-            std::min<uint8_t>(static_cast<uint8_t>(std::countr_zero(num)), static_cast<uint8_t>(digits.size()));
+            std::min<uint8_t>(static_cast<uint8_t>(std::countr_zero(num)), static_cast<uint8_t>(numDenTenFactors));
         num >>= cnt_num_2_factors_removed;
 
-        const uint8_t cnt_den_5_factors = static_cast<uint8_t>(digits.size());
-        const uint8_t cnt_den_2_factors = cnt_den_5_factors - cnt_num_2_factors_removed;
+        const uint8_t cnt_den_2_factors = numDenTenFactors - cnt_num_2_factors_removed;
 
         result->num = num;
         const uint64_t den_2_factors = (1uLL << cnt_den_2_factors);
-        const uint64_t den_5_factors = powers_of_five[cnt_den_5_factors];
+        assert(numDenTenFactors <= MAX_NATIVE_POWERS_OF_FIVE);
+        const uint64_t den_5_factors = powers_of_five[numDenTenFactors];
 
-        return ckd_mul(&result->den, den_2_factors, den_5_factors);
+        result->den = knownfit_mul(den_2_factors, den_5_factors);
     }
+}
+
+/// Parse a decimal string while ignoring the decimal, e.g. 12.030 => 12030
+static uint64_t parseDecimalAsInt(std::string_view str, size_t decimal_index) noexcept {
+    assert(str.at(decimal_index) == '.');
+    #ifndef NDEBUG
+    for(size_t i = 0; i < str.size(); i++) assert((str[i] >= '0' && str[i] <= '9') || (i == decimal_index));
+    #endif
+    if(str.size() == 1) [[unlikely]] return 0;
+
+    return knownfit_str2int_ignore(str, decimal_index);
+}
+
+inline static void shaveTrailingZeros(std::string_view& str) noexcept {
+    assert(!str.empty());
+
+    // Shave trailing '0' characters (stops at '.' or the first character)
+    size_t lastDigitIndex = str.size()-1;
+    if(str[lastDigitIndex] == '0') [[unlikely]] {
+        while(lastDigitIndex > 0 && str[--lastDigitIndex] == '0');
+        str.remove_suffix(str.size()-(lastDigitIndex+1));
+    }
+}
+
+inline static void shaveLeadingZeros(std::string_view& str) noexcept {
+    assert(!str.empty());
+
+    // Shave leading zeros
+    size_t firstDigitIndex = 0;
+    if(str[firstDigitIndex] == '0') [[unlikely]] {
+        while(firstDigitIndex+1 < str.size() && str[++firstDigitIndex] == '0');
+        str.remove_prefix(firstDigitIndex);
+    }
+}
+
+inline static void validateDecimal(std::string_view& str, size_t decimal_index) noexcept {
+    assert(str.at(decimal_index) == '.');
+    #ifndef NDEBUG
+    for(size_t i = 0; i < str.size(); i++) assert((str[i] >= '0' && str[i] <= '9') || (i == decimal_index));
+    #endif
 }
 
 bool ckd_strdecimal2rat(NativeRational* result, std::string_view str) noexcept {
@@ -280,194 +260,71 @@ bool ckd_strdecimal2rat(NativeRational* result, std::string_view str) noexcept {
     return ckd_strdecimal2rat(result, str, str.find('.'));
 }
 
-bool ckd_strdecimal2rat(NativeRational* result, std::string_view str, uint64_t decimal_index) noexcept {
-    assert(str.at(decimal_index) == '.');
-    assert(str.length() >= 2);
-    #ifndef NDEBUG
-    for(uint64_t i = 0; i < str.size(); i++) assert((str[i] >= '0' && str[i] <= '9') || (i == decimal_index));
-    #endif
+bool ckd_strdecimal2rat(NativeRational* result, std::string_view str, size_t decimal_index) noexcept {
+    validateDecimal(str, decimal_index);
+    shaveTrailingZeros(str);
 
-    if(decimal_index == 0) return ckd_strdecimaltail2rat(result, str);
+    if (str.size() >= MAX_NATIVE_POWER_OF_TEN) [[unlikely]] return true;
 
-    uint64_t leading;
-    return ckd_strdecimaltail2rat(result, str.substr(decimal_index))
-           || ckd_str2int(&leading, str.substr(0, decimal_index))
-           || ckd_mul(&leading, leading, result->den)
-           || ckd_add(&result->num, leading, result->num);
-}
+    const uint64_t valIgnoringDecimal = parseDecimalAsInt(str, decimal_index);
+    const uint32_t numDenTenFactors = static_cast<uint32_t>(str.size()-(decimal_index+1));
+    if(numDenTenFactors > 0) [[likely]]
+        reduce(result, valIgnoringDecimal, numDenTenFactors, str.back()=='5');
+    else
+        *result = NativeRational(valIgnoringDecimal, 1);
 
-static inline void copy(char* dest, std::string_view str) noexcept {
-    for(const char ch : str) *dest++ = ch;
-}
-
-static bool ckd_strdecimal2rat_times10toPos(NativeRational* result, std::string_view str, uint64_t power) noexcept {
-    const uint64_t decimal_index = str.find('.');
-    if(decimal_index == std::string::npos){
-        result->den = 1;
-        return power >= (sizeof(powers_of_ten) / sizeof(uint64_t))
-               || ckd_str2int(&result->num, str)
-               || ckd_mul(&result->num, result->num, powers_of_ten[power]);
-    }
-
-    uint64_t leading_start = 0;
-    while(str[leading_start] == '0') leading_start++;
-    leading_start = std::min(leading_start, decimal_index-1);
-    uint64_t trailing_end = str.size()-1;
-    while(str[trailing_end] == '0') trailing_end--;
-
-    const uint64_t num_leading_digits = decimal_index - leading_start;
-    const std::string_view leading_digits = str.substr(leading_start, num_leading_digits);
-    const uint64_t num_trailing_digits = trailing_end-decimal_index;
-    const std::string_view trailing_digits = str.substr(decimal_index+1, num_trailing_digits);
-
-    // Effectively shift the decimal to the right by power places
-    char buffer[std::numeric_limits<uint64_t>::digits10+1];
-    if(power >= num_trailing_digits){
-        const uint64_t num_digits = num_leading_digits + num_trailing_digits;
-        if(num_digits > std::numeric_limits<uint64_t>::digits10) return true;
-        copy(buffer, leading_digits);
-        copy(buffer+num_leading_digits, trailing_digits);
-
-        power -= num_trailing_digits;
-        result->den = 1;
-        return power >= (sizeof(powers_of_ten) / sizeof(uint64_t))
-               || ckd_str2int(&result->num, std::string_view(buffer, num_digits))
-               || ckd_mul(&result->num, result->num, powers_of_ten[power]);
-    }else{
-        const uint64_t num_leading_digits_after_shift = num_leading_digits + power;
-        const uint64_t num_trailing_digits_after_shift = num_trailing_digits - power;
-        if(num_leading_digits_after_shift > std::numeric_limits<uint64_t>::digits10) return true;
-        copy(buffer, leading_digits);
-        copy(buffer+num_leading_digits, trailing_digits.substr(0, power));
-
-        uint64_t leading;
-        if(ckd_str2int(&leading, std::string_view(buffer, num_leading_digits_after_shift))) return true;
-
-        if(num_trailing_digits_after_shift > std::numeric_limits<uint64_t>::digits10) return true;
-        buffer[0] = '.';
-        copy(buffer+1, trailing_digits.substr(power));
-
-        return ckd_strdecimaltail2rat(result, std::string_view(buffer, 1+num_trailing_digits_after_shift))
-               || ckd_mul(&leading, leading, result->den)
-               || ckd_add(&result->num, leading, result->num);
-    }
-}
-
-static bool ckd_strinteger2rat_times10toNeg(NativeRational* result, std::string_view str, uint64_t power) noexcept {
-    uint64_t leading_start = 0;
-    while(leading_start < str.size() && str[leading_start] == '0') leading_start++;
-
-    if(leading_start == str.size()){
-        result->num = 0;
-        result->den = 1;
-        return false;
-    }
-
-    const uint64_t num_digits = str.size() - leading_start;
-    if(num_digits==0){
-        result->num = 0;
-        result->den = 1;
-        return false;
-    }
-    const std::string_view digits = str.substr(leading_start, num_digits);
-
-    // Effectively shift the decimal to the left by power places
-    char buffer[std::numeric_limits<uint64_t>::digits10+1];
-    if(num_digits <= power){
-        if(num_digits > std::numeric_limits<uint64_t>::digits10) return true;
-        buffer[0] = '.';
-        copy(buffer+1, digits);
-
-        power -= num_digits;
-        result->den = 1;
-
-        return power >= (sizeof(powers_of_ten) / sizeof(uint64_t))
-               || ckd_strdecimaltail2rat(result, std::string_view(buffer, num_digits+1))
-               || ckd_mul(&result->den, result->den, powers_of_ten[power]);
-    }else{
-        const uint64_t num_leading_digits_after_shift = num_digits - power;
-        const uint64_t num_trailing_digits_after_shift = power;
-        if(num_leading_digits_after_shift > std::numeric_limits<uint64_t>::digits10) return true;
-        copy(buffer, digits.substr(0, num_leading_digits_after_shift));
-
-        uint64_t leading;
-        if(ckd_str2int(&leading, std::string_view(buffer, num_leading_digits_after_shift))) return true;
-
-        if(num_trailing_digits_after_shift > std::numeric_limits<uint64_t>::digits10) return true;
-        buffer[0] = '.';
-        copy(buffer+1, digits.substr(num_leading_digits_after_shift));
-
-        return ckd_strdecimaltail2rat(result, std::string_view(buffer, 1+num_trailing_digits_after_shift))
-               || ckd_mul(&leading, leading, result->den)
-               || ckd_add(&result->num, leading, result->num);
-    }
-}
-
-static bool ckd_strdecimal2rat_times10toNeg(NativeRational* result, std::string_view str, uint64_t power) noexcept {
-    const uint64_t decimal_index = str.find('.');
-    if(decimal_index == std::string::npos) return ckd_strinteger2rat_times10toNeg(result, str, power);
-
-    uint64_t leading_start = 0;
-    while(str[leading_start] == '0') leading_start++;
-    uint64_t trailing_end = str.size()-1;
-    while(str[trailing_end] == '0') trailing_end--;
-
-    const uint64_t num_leading_digits = decimal_index - leading_start;
-    const std::string_view leading_digits = str.substr(leading_start, num_leading_digits);
-    const uint64_t num_trailing_digits = trailing_end-decimal_index;
-    const std::string_view trailing_digits = str.substr(decimal_index+1, num_trailing_digits);
-    const uint64_t num_digits = num_leading_digits + num_trailing_digits;
-    if(num_digits==0){
-        result->num = 0;
-        result->den = 1;
-        return false;
-    }
-
-    // Effectively shift the decimal to the left by power places
-    char buffer[std::numeric_limits<uint64_t>::digits10+1];
-    if(num_leading_digits <= power){
-        if(num_digits > std::numeric_limits<uint64_t>::digits10) return true;
-        buffer[0] = '.';
-        copy(buffer+1, leading_digits);
-        copy(buffer+1+num_leading_digits, trailing_digits);
-
-        power -= num_leading_digits;
-        result->den = 1;
-
-        return power >= (sizeof(powers_of_ten) / sizeof(uint64_t))
-               || ckd_strdecimaltail2rat(result, std::string_view(buffer, num_digits+1))
-               || ckd_mul(&result->den, result->den, powers_of_ten[power]);
-    }else{
-        const uint64_t num_leading_digits_after_shift = num_leading_digits - power;
-        const uint64_t num_trailing_digits_after_shift = num_trailing_digits + power;
-        if(num_leading_digits_after_shift > std::numeric_limits<uint64_t>::digits10) return true;
-        copy(buffer, leading_digits.substr(0, num_leading_digits_after_shift));
-
-        uint64_t leading;
-        if(ckd_str2int(&leading, std::string_view(buffer, num_leading_digits_after_shift))) return true;
-
-        if(num_trailing_digits_after_shift > std::numeric_limits<uint64_t>::digits10) return true;
-        buffer[0] = '.';
-        copy(buffer+1, leading_digits.substr(num_leading_digits_after_shift));
-        copy(buffer+1+power, trailing_digits);
-
-        return ckd_strdecimaltail2rat(result, std::string_view(buffer, 1+num_trailing_digits_after_shift))
-               || ckd_mul(&leading, leading, result->den)
-               || ckd_add(&result->num, leading, result->num);
-    }
+    return false;
 }
 
 bool ckd_strscientific2rat(NativeRational* result, std::string_view str) noexcept {
-    const uint64_t e_index = str.find('e');
+    const size_t e_index = str.rfind('e');
     assert(e_index != std::string::npos);
-    const uint64_t e_start = e_index+1;
-    uint64_t exp;
-    if(str[e_start] == '-'){
-        return ckd_str2int(&exp, str.substr(e_start+1))
-               || ckd_strdecimal2rat_times10toNeg(result, str.substr(0, e_index), exp);
+    const size_t e_start = e_index+1;
+    if(str.size()-e_index > 8) [[unlikely]] return true;  // Threshold above which will likely overflow later, and below which will parse now
+    int32_t numTenFactors = knownfit_str2int_signed(str.substr(e_start));
+    std::string_view pre_exponent = str.substr(0, e_index);
+    size_t decimal_index = pre_exponent.find('.');
+    bool has_decimal = (decimal_index != std::string_view::npos);
+
+    if(has_decimal){
+        validateDecimal(pre_exponent, decimal_index);
+        shaveTrailingZeros(pre_exponent);
+        if(pre_exponent.back() == '.'){
+            pre_exponent.remove_suffix(1);
+            if(pre_exponent.empty()) [[unlikely]] {
+                *result = NativeRational(0, 1);
+                return false;
+            }
+            has_decimal = false;
+        }
+    }
+
+    uint64_t num;
+    if(has_decimal){
+        const size_t size_before_shaving_leading_zeros = pre_exponent.size();
+        shaveLeadingZeros(pre_exponent);
+        decimal_index -= (size_before_shaving_leading_zeros - pre_exponent.size());
+        if(pre_exponent.size() >= MAX_NATIVE_POWER_OF_TEN) [[unlikely]] return true;
+        num = parseDecimalAsInt(pre_exponent, decimal_index);
+        numTenFactors -= static_cast<int32_t>(pre_exponent.size()-(decimal_index+1));
     }else{
-        return ckd_str2int(&exp, str.substr(e_start + (str[e_start]=='+')))
-               || ckd_strdecimal2rat_times10toPos(result, str.substr(0, e_index), exp);
+        shaveLeadingZeros(pre_exponent);
+        const size_t size_before_shaving_tail = pre_exponent.size();
+        shaveTrailingZeros(pre_exponent);
+        if(pre_exponent.size() >= MAX_NATIVE_POWER_OF_TEN) [[unlikely]] return true;
+        num = knownfit_str2int(pre_exponent);
+        numTenFactors += static_cast<int32_t>(size_before_shaving_tail - pre_exponent.size());
+    }
+
+    if(numTenFactors >= 0){
+        if(numTenFactors > MAX_NATIVE_POWER_OF_TEN) [[unlikely]] return true;
+        result->den = 1;
+        return ckd_mul(&result->num, num, powers_of_ten[numTenFactors]);
+    }else{
+        const uint32_t numDenTenFactors = -numTenFactors;
+        if(numDenTenFactors > MAX_NATIVE_POWER_OF_TEN) [[unlikely]] return true;
+        reduce(result, num, numDenTenFactors, pre_exponent.back()=='5');
+        return false;
     }
 }
 

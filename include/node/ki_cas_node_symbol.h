@@ -33,6 +33,7 @@ struct SymbolNode {
         return reinterpret_cast<const SymbolNode&>(metadata);
     }
 };
+static_assert(std::is_standard_layout_v<SymbolNode>);
 
 /// Class for interacting with symbols
 class Symbol {

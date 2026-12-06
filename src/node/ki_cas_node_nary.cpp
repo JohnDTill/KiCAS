@@ -23,10 +23,11 @@ NaryNode::NaryNode(
 template<Type type>
 const NaryNode& Nary::createNary(std::span<const Metadata* const> kids, NodePool& pool) {
     ASSERT(isNary(type));
+    ASSERT(kids.size() >= 2);
 
     void* ptr = pool.mem.allocate(
         sizeof(NaryNode) + sizeof(const Metadata*)*kids.size(), alignof(NaryNode));
-    const NaryNode& node = *new (ptr) NaryNode(pool.num_nodes++, type, kids);
+    const NaryNode& node = *new (ptr) NaryNode(pool.claimNodeIndex(), type, kids);
     REGISTER_NODE(pool, node);
 
     return node;
@@ -35,6 +36,7 @@ const NaryNode& Nary::createNary(std::span<const Metadata* const> kids, NodePool
 template<Type type>
 const NaryNode& Nary::memoiseNaryOrdered(std::span<const Metadata* const> kids, NodePool& pool) {
     ASSERT(isNaryOrdered(type));
+    ASSERT(kids.size() >= 2);
     ASSERT(areKidsInPool(kids, pool));
 
     return pool.nary_manager.memoised_ordered.getOrCreate(
@@ -45,6 +47,7 @@ const NaryNode& Nary::memoiseNaryOrdered(std::span<const Metadata* const> kids, 
 template<Type type>
 const NaryNode& Nary::memoiseNaryUnordered(std::span<const Metadata* const> kids, NodePool& pool) {
     ASSERT(isNaryUnordered(type));
+    ASSERT(kids.size() >= 2);
     ASSERT(areKidsInPool(kids, pool));
     ASSERT(areArgsUnique(kids, pool.scratchSpace()));
 
@@ -79,6 +82,7 @@ const NaryNode& Nary::memoiseNaryNodeFromSamePoolNoCopyUnordered(
 template<Type type>
 const NaryNode& Nary::memoiseNaryUnorderedNonunique(std::span<const Metadata* const> kids, NodePool& pool) {
     ASSERT(isNaryUnordered(type));
+    ASSERT(kids.size() >= 2);
     ASSERT(areKidsInPool(kids, pool));
 
     // EVENTUALLY: shouldn't these be type restricted as appropriate, so you don't mix

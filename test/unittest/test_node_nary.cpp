@@ -213,3 +213,12 @@ TEST_CASE( "N-ary - memoise - unordered, non-unique" ) {
     #endif
 }
 #endif  // #ifdef SUPPORT_NONUNIQUE_UNSORTED
+
+#ifndef NDEBUG
+TEST_CASE( "N-ary - ops require ≥2 children" ) {
+    NodePool pool;
+    REQUIRE_THROWS(Nary::createNary<TypeScalarMul>(std::span<const Metadata* const>(test_array.data(), 1), pool));
+    REQUIRE_THROWS(Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(test_array.data(), 1), pool));
+    REQUIRE_THROWS(Nary::memoiseNaryOrdered<TypeMatrixMul>(std::span<const Metadata* const>(test_array.data(), 1), pool));
+}
+#endif

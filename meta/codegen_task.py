@@ -9,7 +9,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 
-OUT_DIR = Path("../src/generated")
+META_DIR = Path(__file__).resolve().parent
+OUT_DIR = META_DIR.parent / "src" / "generated"
 PREFIX = "ki_cas_constexpr_memoised_node_codegen_"
 
 
@@ -42,11 +43,11 @@ def _format_header(script_name: str, inputs: tuple[Path, ...]) -> str:
         f"       Generation Script: {script_name}\n"
     )
     if len(inputs) == 1:
-        header += f"           Scanned Input: {inputs[0]}\n"
+        header += f"           Scanned Input: {inputs[0].name}\n"
     elif len(inputs) > 1:
         header += "           Scanned Inputs:\n"
         for input_file in inputs:
-            header += f"               {input_file}\n"
+            header += f"               {input_file.name}\n"
     header += "*/\n\n"
     return header
 

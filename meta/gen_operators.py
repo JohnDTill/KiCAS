@@ -7,7 +7,7 @@ from pathlib import Path
 
 from codegen_task import NodeRegistry, write_if_changed
 
-NODE_TYPES_FILE = Path("node_types.csv")
+NODE_TYPES_FILE = Path(__file__).resolve().parent / "node_types.csv"
 
 
 def load_node_types(csv_filepath: Path = NODE_TYPES_FILE):
@@ -20,19 +20,23 @@ def load_node_types(csv_filepath: Path = NODE_TYPES_FILE):
 
 
 def _format_types(type_names: list[str]) -> str:
+    if not type_names:
+        return ""
     return ',\n'.join(type_names) + ','
 
 
 def _format_cases(type_names: list[str]) -> str:
-    return 'case ' + ':\ncase '.join(type_names) + ':'
+    if not type_names:
+        return ""
+    return 'case ' + ':\ncase '.join(type_names) + ':\n    return true;'
 
 
 def _filter_by_arity(node_types, arity: str):
     nodes = [n for n in node_types if n.arity == arity]
     all_types = [f"Type{n.name}" for n in nodes]
     comm = [f"Type{n.name}" for n in nodes if n.commutative == 'Y']
-    anticomm = [f"Type{n.name}" for n in nodes if n.commutative == 'N']
-    return all_types, comm, anticomm
+    noncomm = [f"Type{n.name}" for n in nodes if n.commutative == 'N']
+    return all_types, comm, noncomm
 
 
 def generate_constants(node_types, registry: NodeRegistry, source: Path = NODE_TYPES_FILE) -> None:
@@ -76,7 +80,7 @@ def generate_unary(node_types, source: Path = NODE_TYPES_FILE) -> None:
 
 def generate_binary(node_types, source: Path = NODE_TYPES_FILE) -> None:
     """Generate enum entries, switch cases, and template instantiations for binary nodes."""
-    all_types, comm, anticomm = _filter_by_arity(node_types, "Binary")
+    all_types, comm, noncomm = _filter_by_arity(node_types, "Binary")
     methods = [
         ("createBinary", "(const Metadata& lhs, const Metadata& rhs, NodePool& pool)"),
         ("memoiseBinary", "(const Metadata& lhs, const Metadata& rhs, NodePool& pool)"),
@@ -90,13 +94,13 @@ def generate_binary(node_types, source: Path = NODE_TYPES_FILE) -> None:
     write_if_changed("binary_types.inc", _format_types(all_types), inputs=(source,))
     write_if_changed("binary_cases.inc", _format_cases(all_types), inputs=(source,))
     write_if_changed("binary_cases_commutative.inc", _format_cases(comm), inputs=(source,))
-    write_if_changed("binary_cases_anticommutative.inc", _format_cases(anticomm), inputs=(source,))
+    write_if_changed("binary_cases_noncommutative.inc", _format_cases(noncomm), inputs=(source,))
     write_if_changed("binary_instantiations.inc", instantiations, inputs=(source,))
 
 
 def generate_nary(node_types, source: Path = NODE_TYPES_FILE) -> None:
     """Generate enum entries, switch cases, and template instantiations for n-ary nodes."""
-    all_types, comm, anticomm = _filter_by_arity(node_types, "N-ary")
+    all_types, comm, noncomm = _filter_by_arity(node_types, "N-ary")
     methods = [
         ("memoiseNary", "(std::span<const Metadata* const> kids, NodePool& pool)"),
         ("memoiseNaryNodeFromSamePoolNoCopy", "(const NaryNode& node, NodePool& pool)"),
@@ -108,7 +112,7 @@ def generate_nary(node_types, source: Path = NODE_TYPES_FILE) -> None:
     ]
     for method, sig in methods:
         for node in all_types:
-            order = "Ordered" if node in anticomm else "Unordered"
+            order = "Ordered" if node in noncomm else "Unordered"
             lines.append(f"template const NaryNode& Nary::{method}{order}<{node}>{sig};")
 
     lines.append("")
@@ -121,5 +125,5 @@ def generate_nary(node_types, source: Path = NODE_TYPES_FILE) -> None:
     write_if_changed("nary_types.inc", _format_types(all_types), inputs=(source,))
     write_if_changed("nary_cases.inc", _format_cases(all_types), inputs=(source,))
     write_if_changed("nary_cases_commutative.inc", _format_cases(comm), inputs=(source,))
-    write_if_changed("nary_cases_anticommutative.inc", _format_cases(anticomm), inputs=(source,))
+    write_if_changed("nary_cases_noncommutative.inc", _format_cases(noncomm), inputs=(source,))
     write_if_changed("nary_instantiations.inc", '\n'.join(lines), inputs=(source,))

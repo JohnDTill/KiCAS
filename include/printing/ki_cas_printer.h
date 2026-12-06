@@ -2,7 +2,6 @@
 #define KI_CAS_NODE_PRINTER_H
 
 #include "ki_cas_node_template.h"
-#include "ki_cas_test_hooks.h"
 
 #include <string>
 

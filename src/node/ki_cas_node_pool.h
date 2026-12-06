@@ -7,6 +7,7 @@
 #include "ki_cas_node_binary_pool.h"
 #include "ki_cas_node_nary_pool.h"
 #include "ki_cas_node_scratch_space.h"
+#include "ki_cas_test_hooks.h"
 
 #include <memory_resource>
 
@@ -38,6 +39,8 @@ struct NodePool {
     ;
 
     explicit NodePool(size_t initial_buffer_size = 64 * 1024) NOEXCEPT_IN_RELEASE;
+    NodePool(const NodePool&) = delete;
+    NodePool& operator=(const NodePool&) = delete;
 
     #ifndef NDEBUG
     void registerNode(const Metadata& node);
@@ -57,6 +60,11 @@ public:
     std::vector<NodeScratchSpace>& scratchSpace() {
         growScratchSpaceToFit();
         return scratch_space;
+    }
+
+    uint32_t claimNodeIndex() NOEXCEPT_IN_RELEASE {
+        ASSERT(num_nodes < std::numeric_limits<uint32_t>::max());
+        return num_nodes++;
     }
 };
 

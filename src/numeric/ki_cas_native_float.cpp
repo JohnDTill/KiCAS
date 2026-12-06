@@ -4,7 +4,8 @@
 #include <charconv>
 #include <limits>
 
-#if defined(__GNUC__) && __GNUC__ <= 8
+// TODO: remove
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ <= 8
 #include <iomanip>
 #include <sstream>
 #endif
@@ -24,24 +25,28 @@ size_t get_float_string_precision() noexcept {
 }
 
 void write_float(std::string& str, FloatingPoint val) {
-#if !defined(__GNUC__) || __GNUC__ > 8
-    constexpr size_t buffer_sze = max_precision + 6;
+// TODO: remove macro
+//#if defined(__clang__) || !defined(__GNUC__) || __GNUC__ > 8
+    constexpr size_t buffer_sze = max_precision + 8;
     char buffer[buffer_sze];
     const std::to_chars_result result = std::to_chars(buffer, buffer+buffer_sze, val, std::chars_format::general, static_cast<int>(precision));
     assert(result.ec == std::errc());
     str.append(buffer, result.ptr - buffer);
-#else
+//#else
     // Older GCC versions don't implement std::to_chars for floats
-    std::ostringstream oss;
-    oss << std::setprecision(precision) << val;
-    str += oss.str();
-#endif
+    // std::ostringstream oss;
+    // oss << std::setprecision(precision) << val;
+    // str += oss.str();
+//#endif
 }
 
 void write_float_term(std::string& str, FloatingPoint val){
     assert(str[str.size()-2] == '+');
     assert(str[str.size()-1] == ' ');
-    if(val >= 0){
+
+    if(isnan(val)) [[unlikely]] {
+        str += "NaN";
+    }else if(val >= 0) [[likely]] {
         write_float(str, val);
     }else{
         str[str.size()-2] = '-';
@@ -49,32 +54,36 @@ void write_float_term(std::string& str, FloatingPoint val){
     }
 }
 
-FloatingPoint strdecimal2floatingpoint(std::string_view str) noexcept {
+std::optional<FloatingPoint> strdecimal2floatingpoint(std::string_view str) noexcept {
     long double result;
 
-#if !defined(__GNUC__) || __GNUC__ > 8
+// TODO: remove macro
+//#if defined(__clang__) || !defined(__GNUC__) || __GNUC__ > 8
     const auto parse_result = std::from_chars(str.data(), str.data() + str.size(), result, std::chars_format::fixed);
-    assert(parse_result.ptr == str.data()+str.size());
+    if(parse_result.ec == std::errc::result_out_of_range) return {};
     assert(parse_result.ec == std::errc());
-#else
-    // Must allocate to avoid reading past end of view, e.g. parsing view of "23" from a string "1234"
-    result = std::stold(std::string(str));
-#endif
+    assert(parse_result.ptr == str.data()+str.size());
+// #else
+//     // Must allocate to avoid reading past end of view, e.g. parsing view of "23" from a string "1234"
+//     result = std::stold(std::string(str));
+// #endif
 
     return result;
 }
 
-FloatingPoint strscientific2floatingpoint(std::string_view str) noexcept {
+std::optional<FloatingPoint> strscientific2floatingpoint(std::string_view str) noexcept {
     long double result;
 
-#if !defined(__GNUC__) || __GNUC__ > 8
+// TODO: remove macro
+//#if defined(__clang__) || !defined(__GNUC__) || __GNUC__ > 8
     const auto parse_result = std::from_chars(str.data(), str.data() + str.size(), result, std::chars_format::scientific);
-    assert(parse_result.ptr == str.data()+str.size());
+    if(parse_result.ec == std::errc::result_out_of_range) return {};
     assert(parse_result.ec == std::errc());
-#else
-    // Must allocate to avoid reading past end of view, e.g. parsing view of "23" from a string "1234"
-    result = std::stold(std::string(str));
-#endif
+    assert(parse_result.ptr == str.data()+str.size());
+// #else
+//     // Must allocate to avoid reading past end of view, e.g. parsing view of "23" from a string "1234"
+//     result = std::stold(std::string(str));
+// #endif
 
     return result;
 }

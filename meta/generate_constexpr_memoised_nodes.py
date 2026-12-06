@@ -1,8 +1,5 @@
 """Generate nodes statically to bypass dynamic memoisation of common values."""
 
-import logging
-from pathlib import Path
-
 from codegen_task import NodeRegistry, write_if_changed
 from gen_numbers import generate_integers, generate_rationals
 from gen_operators import (
@@ -15,10 +12,6 @@ from gen_operators import (
 
 
 def main() -> None:
-    if Path.cwd().name != "meta":
-        logging.error("Must run codegen from meta directory")
-        raise SystemExit(1)
-
     node_types = load_node_types()
     registry = NodeRegistry()
 

@@ -14,8 +14,8 @@ static constexpr const Metadata& _3 = Integer::getStaticMemoisedPositive(3);
 TEST_CASE( "Binary - create" ) {
     NodePool pool;
     const BinaryNode& node = Binary::createBinary<TypeScalarPower>(_2, _3, pool);
-    REQUIRE(&node.lhs == &_2);
-    REQUIRE(&node.rhs == &_3);
+    REQUIRE(node.lhs == &_2);
+    REQUIRE(node.rhs == &_3);
     REQUIRE(node.metadata.type == TypeScalarPower);
 }
 

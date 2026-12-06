@@ -11,7 +11,7 @@ const BinaryNode& Binary::createBinary(const Metadata& lhs, const Metadata& rhs,
     ASSERT(isBinary(type));
 
     void* ptr = pool.mem.allocate(sizeof(BinaryNode), alignof(BinaryNode));
-    const BinaryNode& node = *new (ptr) BinaryNode(pool.num_nodes++, type, lhs, rhs);
+    const BinaryNode& node = *new (ptr) BinaryNode(pool.claimNodeIndex(), type, lhs, rhs);
     REGISTER_NODE(pool, node);
 
     return node;

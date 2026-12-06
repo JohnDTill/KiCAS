@@ -26,7 +26,7 @@ struct BinaryHash {
     }
 
     size_t operator()(const BinaryNode* a) const noexcept {
-        return hashParts(a->metadata.type, a->lhs, a->rhs);
+        return hashParts(a->metadata.type, *a->lhs, *a->rhs);
     }
 
     size_t operator()(BinaryNodeKey a) const noexcept {
@@ -36,11 +36,11 @@ struct BinaryHash {
 
 struct BinaryEquality {
     bool operator()(const BinaryNode* a, const BinaryNode* b) const noexcept {
-        return a->metadata.type == b->metadata.type && &a->lhs == &b->lhs && &a->rhs == &b->rhs;
+        return a->metadata.type == b->metadata.type && a->lhs == b->lhs && a->rhs == b->rhs;
     }
 
     bool operator()(const BinaryNode* a, BinaryNodeKey b) const noexcept {
-        return a->metadata.type == b.type && &a->lhs == &b.lhs && &a->rhs == &b.rhs;
+        return a->metadata.type == b.type && a->lhs == &b.lhs && a->rhs == &b.rhs;
     }
 };
 

@@ -56,23 +56,65 @@ set(SRC_FILES
     ${INC}/printing/ki_cas_printer.h
     ${SRC}/symbolic/ki_cas_boolean_algebra.cpp
     ${INC}/symbolic/ki_cas_boolean_algebra.h
-    ${SRC}/ki_cas_test_hooks.h
+    ${INC}/ki_cas_test_hooks.h
     ${INC}/ki_cas_typesetting_flags.h
 )
 
-add_custom_target(
-    ki_cas_numeric_lib_codegen ALL
-    COMMAND ${Python3_EXECUTABLE} generate_constexpr_memoised_nodes.py
-    WORKING_DIRECTORY ${META}
+set(CODEGEN_PREFIX "${SRC}/generated/ki_cas_constexpr_memoised_node_codegen_")
+set(CODEGEN_OUTPUTS
+    "${CODEGEN_PREFIX}binary_cases.inc"
+    "${CODEGEN_PREFIX}binary_cases_commutative.inc"
+    "${CODEGEN_PREFIX}binary_cases_noncommutative.inc"
+    "${CODEGEN_PREFIX}binary_instantiations.inc"
+    "${CODEGEN_PREFIX}binary_types.inc"
+    "${CODEGEN_PREFIX}cnt_static_memoised.inc"
+    "${CODEGEN_PREFIX}constants_decl.inc"
+    "${CODEGEN_PREFIX}constants_types.inc"
+    "${CODEGEN_PREFIX}int_max.inc"
+    "${CODEGEN_PREFIX}int_min.inc"
+    "${CODEGEN_PREFIX}integer_data.inc"
+    "${CODEGEN_PREFIX}nary_cases.inc"
+    "${CODEGEN_PREFIX}nary_cases_commutative.inc"
+    "${CODEGEN_PREFIX}nary_cases_noncommutative.inc"
+    "${CODEGEN_PREFIX}nary_instantiations.inc"
+    "${CODEGEN_PREFIX}nary_types.inc"
+    "${CODEGEN_PREFIX}rational_count.inc"
+    "${CODEGEN_PREFIX}rational_data.inc"
+    "${CODEGEN_PREFIX}rational_map.inc"
+    "${CODEGEN_PREFIX}rational_max_term.inc"
+    "${CODEGEN_PREFIX}static_memoised_nodes.inc"
+    "${CODEGEN_PREFIX}unary_cases.inc"
+    "${CODEGEN_PREFIX}unary_instantiations.inc"
+    "${CODEGEN_PREFIX}unary_types.inc"
+)
+
+add_custom_command(
+    OUTPUT ${CODEGEN_OUTPUTS}
+    COMMAND ${Python3_EXECUTABLE} ${META}/generate_constexpr_memoised_nodes.py
+    DEPENDS
+        ${META}/generate_constexpr_memoised_nodes.py
+        ${META}/codegen_task.py
+        ${META}/gen_numbers.py
+        ${META}/gen_operators.py
+        ${META}/node_types.csv
     COMMENT "Performing codegen"
 )
+add_custom_target(ki_cas_numeric_lib_codegen DEPENDS ${CODEGEN_OUTPUTS})
 
 add_library(ki_cas_numeric_lib STATIC ${SRC_FILES})
 add_dependencies(ki_cas_numeric_lib ki_cas_numeric_lib_codegen)
 
-set(FLINT_ROOT "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
+set(_DYNAMIC_VERIFY_HINTS ${gmp_LIBRARY_DIRS})
+if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
+    set(FLINT_ROOT "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
+    list(APPEND _DYNAMIC_VERIFY_HINTS "${FLINT_ROOT}/lib")
+endif()
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerifyDynamicLinking.cmake)
-verify_dynamic_libraries(LIBS flint gmp mpfr HINTS ${gmp_LIBRARY_DIRS} "${FLINT_ROOT}/lib")
+verify_dynamic_libraries(
+    LIBS flint gmp mpfr
+    HINTS ${_DYNAMIC_VERIFY_HINTS}
+    LINK_LIBRARIES ${gmp_LINK_LIBRARIES}
+)
 
 target_link_libraries(ki_cas_numeric_lib
     PUBLIC
@@ -107,6 +149,7 @@ if(PROJECT_IS_TOP_LEVEL)
 
     option(DO_NOT_TEST_GMP_LEAKS "Disable GMP memory leak tracking in tests" OFF)
     option(CONFIRM_32BIT "Assert 32-bit compilation in unit tests" OFF)
+    option(IS_BIG_ENDIAN "Assert big-endian compilation in unit tests" OFF)
 
     target_compile_definitions(ki_cas_numeric_lib PUBLIC SUPPORT_NONUNIQUE_UNSORTED)
     if(NOT DO_NOT_TEST_GMP_LEAKS)
@@ -132,6 +175,9 @@ if(PROJECT_IS_TOP_LEVEL)
     target_compile_definitions(Tests PRIVATE TEST_BUILD)
     if(CONFIRM_32BIT)
         target_compile_definitions(Tests PRIVATE CONFIRM_32BIT_COMPILATION)
+    endif()
+    if(IS_BIG_ENDIAN)
+        target_compile_definitions(Tests PRIVATE CONFIRM_BIG_ENDIAN_COMPILATION)
     endif()
     target_link_libraries(Tests PRIVATE ki_cas_numeric_lib Catch2::Catch2WithMain)
     add_test(NAME Tests COMMAND Tests)

@@ -103,6 +103,8 @@ fmpq fmpq_from_decimal_str(std::string_view str);
 /// Create an fmpq_t from a string of the form `(['0'-'9']+ '.' ['0'-'9']*) | ['0'-'9']* '.' ['0'-'9']+`..
 fmpq fmpq_from_decimal_str(std::string_view str, size_t decimal_index);
 
+// EVENTUALLY: the scientific functions should perhaps be optional, to indicate an error if memory use would be excessive
+
 /// Create an fmpz from a string of the form `['0'-'9']+ 'e' ('+')? ['0'-'9']+`.
 fmpz fmpz_from_scientific_str(std::string_view str);
 
@@ -129,7 +131,7 @@ inline void mpz_init_set_u64(mpz_t rop, uint64_t val) {
 }
 
 inline uint64_t mpz_get_u64(const __mpz_struct& val) NOEXCEPT_IN_RELEASE {
-    ASSERT(std::abs(val._mp_size) <= (sizeof(uint64_t)/sizeof(mp_limb_t)));
+    ASSERT(static_cast<size_t>(std::abs(val._mp_size)) <= (sizeof(uint64_t)/sizeof(mp_limb_t)));
     if(val._mp_size == 0) [[unlikely]] return 0;
 
     if constexpr (sizeof(mp_limb_t) == sizeof(uint64_t))

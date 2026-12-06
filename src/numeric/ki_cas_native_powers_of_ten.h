@@ -31,6 +31,8 @@ inline constexpr uint64_t powers_of_ten[] = {
 
 static_assert(sizeof(powers_of_ten) / sizeof(uint64_t) == std::numeric_limits<uint64_t>::digits10 + 1);
 
+#define MAX_NATIVE_POWER_OF_TEN ((sizeof(powers_of_ten) / sizeof(uint64_t)) - 1)
+
 }  // namespace KiCAS2
 
 #endif  // KI_CAS_NATIVE_POWERS_OF_TEN_H

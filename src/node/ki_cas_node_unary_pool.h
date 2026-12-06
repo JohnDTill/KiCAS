@@ -25,7 +25,7 @@ struct UnaryHash {
     }
 
     size_t operator()(const UnaryNode* a) const noexcept {
-        return hashParts(a->metadata.type, a->child);
+        return hashParts(a->metadata.type, *a->child);
     }
 
     size_t operator()(UnaryNodeKey a) const noexcept {
@@ -35,11 +35,11 @@ struct UnaryHash {
 
 struct UnaryEquality {
     bool operator()(const UnaryNode* a, const UnaryNode* b) const noexcept {
-        return a->metadata.type == b->metadata.type && &a->child == &b->child;
+        return a->metadata.type == b->metadata.type && a->child == b->child;
     }
 
     bool operator()(const UnaryNode* a, UnaryNodeKey b) const noexcept {
-        return a->metadata.type == b.type && &a->child == &b.child;
+        return a->metadata.type == b.type && a->child == &b.child;
     }
 };
 

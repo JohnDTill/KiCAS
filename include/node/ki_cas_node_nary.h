@@ -64,6 +64,7 @@ struct NaryNode {
         return std::span(args + 2, nargs - 2);
     }
 };
+static_assert(std::is_standard_layout_v<NaryNode>);
 
 /// Class for interacting with n-ary nodes
 class Nary {

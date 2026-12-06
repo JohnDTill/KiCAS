@@ -78,16 +78,19 @@ TEST_CASE( "mpz_is_neg" ) {
 
 TEST_CASE( "fmpz_10_pow_ui" ) {
     fmpz_t val;
+    fmpz_init(val);
+
     fmpz_10_pow_ui(val, 3);
     REQUIRE(fmpz_get_ui(val) == 1'000);
-    fmpz_clear(val);
 
     fmpz_10_pow_ui(val, 9);
     REQUIRE(fmpz_get_ui(val) == 1'000'000'000);
-    fmpz_clear(val);
 
     fmpz_10_pow_ui(val, 30);
-    REQUIRE(fmpz_get_str(nullptr, 10, val) == std::string("1000000000000000000000000000000"));
+    char* str = fmpz_get_str(nullptr, 10, val);
+    REQUIRE(str == std::string("1000000000000000000000000000000"));
+    flint_free(str);
+
     fmpz_clear(val);
 
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
@@ -675,4 +678,6 @@ TEST_CASE( "mpz_get_u64" ) {
     #endif
 
     mpz_clear(&big_int);
+
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }

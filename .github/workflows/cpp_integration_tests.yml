@@ -1,11 +1,15 @@
 name: C++ Tests
-on: push
+on:
+  push:
+    branches: [ main ]
+  pull_request:
 
 jobs:
   cpp-tests:
     uses: ./.github/workflows/_cpp_ci.yml
     with:
       target: Tests
-      build_config: RelWithDebInfo
+      build_config: Debug
+      cmake_args: -DCMAKE_BUILD_TYPE=Debug
       run_command: ctest --test-dir build_test -V
-      windows_run_command: ctest --test-dir build_test -V -C RelWithDebInfo
+      windows_run_command: ctest --test-dir build_test -V -C Debug
