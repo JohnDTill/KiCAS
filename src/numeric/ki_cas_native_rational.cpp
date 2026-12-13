@@ -4,7 +4,9 @@
 #include "ki_cas_native_powers_of_ten.h"
 #include <bit>
 #include <cassert>
+#include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <numeric>
 #include <utility>
@@ -121,6 +123,8 @@ constexpr uint64_t powers_of_five[] = {
     7450580596923828125uLL,
 };
 constexpr size_t MAX_NATIVE_POWERS_OF_FIVE = sizeof(powers_of_five)/sizeof(uint64_t) - 1;
+constexpr uint64_t INV5_U64 = 0xcccccccccccccccdULL; // 5 * INV5_U64 == 1 (mod 2^64)
+constexpr uint64_t MAX_DIV5_U64 = std::numeric_limits<uint64_t>::max() / 5;
 
 bool write_native_rational_in_decimal_fmt(std::string& str, NativeRational val){
     uint64_t den = val.den;
@@ -130,8 +134,10 @@ bool write_native_rational_in_decimal_fmt(std::string& str, NativeRational val){
     den >>= num_2_factors;
 
     uint8_t num_5_factors = 0;
-    while(den % 5 == 0){
-        den /= 5;
+    for(;;){
+        const uint64_t q = den * INV5_U64;
+        if(q > MAX_DIV5_U64) break;
+        den = q;
         num_5_factors++;
     }
 
@@ -150,17 +156,28 @@ bool write_native_rational_in_decimal_fmt(std::string& str, NativeRational val){
     }
 
     uint64_t scaled_num;
-    const size_t sze_before_num = str.size();
     if(ckd_mul(&scaled_num, val.num, scaling)) return false;  // Technically writeable, but don't bother with big num expansion
-    write_native_int(str, scaled_num);
-    const size_t digits_num = str.size() - sze_before_num;
+
+    char buf[80];
+    const std::to_chars_result res = std::to_chars(buf, buf + sizeof(buf), scaled_num);
+    assert(res.ec == std::errc());
+    const size_t digits_num = static_cast<size_t>(res.ptr - buf);
 
     if(digits_num <= num_decimal_places){
         const size_t pad = num_decimal_places - digits_num;
-        str.insert(sze_before_num, 2 + pad, '0');
-        str[sze_before_num + 1] = '.';
+        const size_t total = 2 + num_decimal_places;
+        assert(total <= sizeof(buf));
+        std::memmove(buf + 2 + pad, buf, digits_num);
+        buf[0] = '0';
+        buf[1] = '.';
+        std::memset(buf + 2, '0', pad);
+        str.append(buf, total);
     }else{
-        str.insert(str.end() - num_decimal_places, '.');
+        const size_t int_digits = digits_num - num_decimal_places;
+        assert(digits_num + 1 <= sizeof(buf));
+        std::memmove(buf + int_digits + 1, buf + int_digits, num_decimal_places);
+        buf[int_digits] = '.';
+        str.append(buf, digits_num + 1);
     }
 
     return true;
@@ -178,15 +195,13 @@ static void reduce(NativeRational* result, uint64_t num, uint32_t numDenTenFacto
     //   Instances of 5
 
     if(numEndsInFive) {
-        num /= 5;
+        num *= INV5_U64;
         uint8_t cnt_den_5_factors = static_cast<uint8_t>(numDenTenFactors - 1);
 
         while(cnt_den_5_factors > 0){
-            // Encourage a remdiv op
-            const uint64_t num_div_5 = num / 5;
-            const uint64_t num_mod_5 = num % 5;
-            if(num_mod_5 != 0) break;
-            num = num_div_5;
+            const uint64_t q = num * INV5_U64;
+            if(q > MAX_DIV5_U64) break;
+            num = q;
             cnt_den_5_factors--;
         }
 

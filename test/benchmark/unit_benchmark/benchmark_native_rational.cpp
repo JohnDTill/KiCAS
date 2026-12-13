@@ -24,6 +24,41 @@ TEST_CASE("ckd_strdecimal2rat (tiny, 5 factor)") {
     };
 }
 
+TEST_CASE("ckd_strdecimal2rat (many 5 factors)") {
+    const std::string str = "0.00015625";
+
+    BENCHMARK_ADVANCED( "ckd_strdecimal2rat (6x5)" )(Catch::Benchmark::Chronometer meter) {
+        NativeRational result;
+        meter.measure([&](){ckd_strdecimal2rat(&result, str);});
+    };
+}
+
+TEST_CASE("write_native_rational_in_decimal_fmt") {
+    SECTION("Leading zeros (many 5 factors)") {
+        const NativeRational val(3, 15625); // 3 / 5^6 = 0.000192
+        BENCHMARK_ADVANCED("write_native_rational_in_decimal_fmt (0.000192)")(Catch::Benchmark::Chronometer meter) {
+            std::string out;
+            out.reserve(64);
+            meter.measure([&]() {
+                out.clear();
+                return write_native_rational_in_decimal_fmt(out, val);
+            });
+        };
+    }
+
+    SECTION("Interior decimal point") {
+        const NativeRational val(1234567, 625); // 1975.3072
+        BENCHMARK_ADVANCED("write_native_rational_in_decimal_fmt (1975.3072)")(Catch::Benchmark::Chronometer meter) {
+            std::string out;
+            out.reserve(64);
+            meter.measure([&]() {
+                out.clear();
+                return write_native_rational_in_decimal_fmt(out, val);
+            });
+        };
+    }
+}
+
 TEST_CASE("ckd_strscientific2rat") {
     SECTION("Integer result"){
         const std::string str = "2.998e8";

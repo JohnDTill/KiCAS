@@ -3,7 +3,6 @@
 #include "ki_cas_big_num_wrapper.h"
 #include "ki_cas_node_pool.h"
 
-#include <bit>
 #include <numeric>
 
 namespace KiCAS2 {
