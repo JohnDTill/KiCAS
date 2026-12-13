@@ -31,8 +31,8 @@ const BigRationalNode& Rational::createRat(const __mpq_struct& val, NodePool& po
 
     __mpq_struct stored;
     if constexpr (make_copy){
-        mpq_init(&stored);
-        mpq_set(&stored, &val);
+        mpz_init_set(&stored._mp_num, &val._mp_num);
+        mpz_init_set(&stored._mp_den, &val._mp_den);
     }else{
         stored = val;
     }
@@ -109,8 +109,8 @@ const Metadata& Rational::memoiseRat(const __mpq_struct& val, NodePool& pool) {
     __mpq_struct owned;
     if constexpr (make_copy){
         // Copy the data now so canonicalisation does not mutate caller data, all paths have ownership hereafter
-        owned = {{0}};
-        mpq_set(&owned, &val);
+        mpz_init_set(&owned._mp_num, &val._mp_num);
+        mpz_init_set(&owned._mp_den, &val._mp_den);
     }else{
         owned = val;
     }
