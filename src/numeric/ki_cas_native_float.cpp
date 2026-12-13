@@ -3,9 +3,12 @@
 #include <cassert>
 #include <charconv>
 #include <cmath>
+#include <version>
 
-// EVENTUALLY: remove
-#if defined(__GNUC__) && __GNUC__ <= 8
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+#define KICAS2_HAS_FP_CHARCONV 1
+#else
+#define KICAS2_HAS_FP_CHARCONV 0
 #include <iomanip>
 #include <sstream>
 #endif
@@ -25,15 +28,14 @@ size_t get_float_string_precision() noexcept {
 }
 
 void write_float(std::string& str, FloatingPoint val) {
-// EVENTUALLY: remove macro
-#if !defined(__GNUC__) || __GNUC__ > 8
+#if KICAS2_HAS_FP_CHARCONV
     constexpr size_t buffer_sze = max_precision + 8;
     char buffer[buffer_sze];
     const std::to_chars_result result = std::to_chars(buffer, buffer+buffer_sze, val, std::chars_format::general, static_cast<int>(precision));
     assert(result.ec == std::errc());
     str.append(buffer, result.ptr - buffer);
 #else
-    // Older GCC versions don't implement std::to_chars for floats
+    // Standard libraries without FP std::to_chars (e.g., Apple libc++, older libstdc++)
     std::ostringstream oss;
     oss << std::setprecision(precision) << val;
     str += oss.str();
@@ -57,8 +59,7 @@ void write_float_term(std::string& str, FloatingPoint val){
 std::optional<FloatingPoint> strdecimal2floatingpoint(std::string_view str) noexcept {
     long double result;
 
-// EVENTUALLY: remove macro
-#if !defined(__GNUC__) || __GNUC__ > 8
+#if KICAS2_HAS_FP_CHARCONV
     const auto parse_result = std::from_chars(str.data(), str.data() + str.size(), result, std::chars_format::fixed);
     if(parse_result.ec == std::errc::result_out_of_range) return {};
     assert(parse_result.ec == std::errc());
@@ -67,7 +68,7 @@ std::optional<FloatingPoint> strdecimal2floatingpoint(std::string_view str) noex
     try {
         // Must allocate to avoid reading past end of view, e.g. parsing view of "23" from a string "1234"
         result = std::stold(std::string(str));
-    } catch(const std::out_of_range& e){
+    } catch(...){
         return {};
     }
 #endif
@@ -78,8 +79,7 @@ std::optional<FloatingPoint> strdecimal2floatingpoint(std::string_view str) noex
 std::optional<FloatingPoint> strscientific2floatingpoint(std::string_view str) noexcept {
     long double result;
 
-// EVENTUALLY: remove macro
-#if !defined(__GNUC__) || __GNUC__ > 8
+#if KICAS2_HAS_FP_CHARCONV
     const auto parse_result = std::from_chars(str.data(), str.data() + str.size(), result, std::chars_format::scientific);
     if(parse_result.ec == std::errc::result_out_of_range) return {};
     assert(parse_result.ec == std::errc());
@@ -88,7 +88,7 @@ std::optional<FloatingPoint> strscientific2floatingpoint(std::string_view str) n
     try {
         // Must allocate to avoid reading past end of view, e.g. parsing view of "23" from a string "1234"
         result = std::stold(std::string(str));
-    } catch(const std::out_of_range& e){
+    } catch(...){
         return {};
     }
 #endif
