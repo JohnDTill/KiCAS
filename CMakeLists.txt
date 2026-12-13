@@ -139,9 +139,16 @@ target_include_directories(ki_cas_numeric_lib
     PRIVATE
         ${SRC}/symbolic
 )
-if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
-    target_include_directories(ki_cas_numeric_lib PUBLIC "${FLINT_ROOT}/include")
+set(_FLINT_INCLUDE_HINTS ${gmp_INCLUDE_DIRS})
+if(DEFINED FLINT_ROOT)
+    list(PREPEND _FLINT_INCLUDE_HINTS "${FLINT_ROOT}/include")
 endif()
+find_path(FLINT_INCLUDE_DIR
+    NAMES flint/fmpq.h
+    HINTS ${_FLINT_INCLUDE_HINTS}
+    REQUIRED
+)
+target_include_directories(ki_cas_numeric_lib PUBLIC "${FLINT_INCLUDE_DIR}")
 
 # Testing & benchmark setup
 if(PROJECT_IS_TOP_LEVEL)

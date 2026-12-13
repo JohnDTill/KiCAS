@@ -9,6 +9,7 @@
 #include "ki_cas_node_scratch_space.h"
 #include "ki_cas_test_hooks.h"
 
+#include <limits>
 #include <memory_resource>
 
 #ifndef NDEBUG

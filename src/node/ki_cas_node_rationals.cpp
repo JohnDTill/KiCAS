@@ -131,11 +131,6 @@ const Metadata& Rational::memoiseRat(const __mpq_struct& val, NodePool& pool) {
            : memoiseRational<false, true>(nat, pool);
     }
 
-    if(owned._mp_den._mp_size == 1 && owned._mp_den._mp_d[0] == 1){
-        mpz_clear(&owned._mp_den);
-        return Integer::memoiseIntWithOwnership(owned._mp_num, pool);
-    }
-
     return memoiseRatNoReduce<false>(owned, pool);
 }
 template const Metadata& Rational::memoiseRat<true>(const __mpq_struct& val, NodePool& pool);
