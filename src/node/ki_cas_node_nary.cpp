@@ -63,6 +63,7 @@ const NaryNode& Nary::memoiseNaryNodeFromSamePoolNoCopyOrdered(
     ASSERT(isNaryOrdered(type));
     ASSERT(node.metadata.type == type);
     ASSERT(pool.containsNode(node));
+    ASSERT(areKidsInPool(node.kids(), pool));
 
     return pool.nary_manager.memoised_ordered.emplace(node);
 }
@@ -74,6 +75,8 @@ const NaryNode& Nary::memoiseNaryNodeFromSamePoolNoCopyUnordered(
     ASSERT(isNaryUnordered(type));
     ASSERT(node.metadata.type == type);
     ASSERT(pool.containsNode(node));
+    ASSERT(areKidsInPool(node.kids(), pool));
+    ASSERT(areArgsUnique(node.kids(), pool.scratchSpace()));
 
     return pool.nary_manager.memoised_unordered.emplace(node);
 }
@@ -99,6 +102,7 @@ const NaryNode& Nary::memoiseNaryNodeFromSamePoolNoCopyUnorderedNonunique(
     ASSERT(isNaryUnordered(type));
     ASSERT(node.metadata.type == type);
     ASSERT(pool.containsNode(node));
+    ASSERT(areKidsInPool(node.kids(), pool));
 
     return pool.nary_manager.memoised_unordered_nonunique.emplace(node);
 }
