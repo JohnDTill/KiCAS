@@ -171,7 +171,7 @@ int32_t knownfit_str2int_signed(std::string_view str) noexcept {
         const int32_t digit = (*iter - '0');
         #ifndef NDEBUG
         checked = checked * 10 + digit;
-        assert(leadingNegative ? (-checked >= INT32_MIN) : (checked <= INT32_MAX));
+        assert(checked+1 <= INT32_MAX);
         #endif
         ans = ans * 10 + digit;
     }
