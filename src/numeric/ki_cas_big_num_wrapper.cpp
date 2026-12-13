@@ -25,11 +25,7 @@ void fmpz_10_pow_ui(fmpz_t f, ulong rhs) {
             fmpz_set_uiui(f, static_cast<mp_limb_t>(val >> 32), static_cast<mp_limb_t>(val));
         }
     }else{
-        #if __FLINT_VERSION >= 3
-        fmpz_ui_pow_ui(f, 10, rhs);
-        #else
         fmpz_pow_ui(f, FMPZ_TEN, rhs);
-        #endif
     }
 }
 

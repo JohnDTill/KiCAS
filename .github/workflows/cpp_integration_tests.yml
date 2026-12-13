@@ -9,7 +9,7 @@ jobs:
     uses: ./.github/workflows/_cpp_ci.yml
     with:
       target: Tests
-      build_config: Debug
+      build_config: RelWithDebInfo
       cmake_args: -DCMAKE_BUILD_TYPE=Debug
       run_command: ctest --test-dir build_test -V
-      windows_run_command: ctest --test-dir build_test -V -C Debug
+      windows_run_command: ctest --test-dir build_test -V -C RelWithDebInfo
