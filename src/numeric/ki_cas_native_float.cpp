@@ -5,7 +5,7 @@
 #include <cmath>
 
 // EVENTUALLY: remove
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ <= 8
+#if defined(__GNUC__) && __GNUC__ <= 8
 #include <iomanip>
 #include <sstream>
 #endif
@@ -26,7 +26,7 @@ size_t get_float_string_precision() noexcept {
 
 void write_float(std::string& str, FloatingPoint val) {
 // EVENTUALLY: remove macro
-#if defined(__clang__) || !defined(__GNUC__) || __GNUC__ > 8
+#if !defined(__GNUC__) || __GNUC__ > 8
     constexpr size_t buffer_sze = max_precision + 8;
     char buffer[buffer_sze];
     const std::to_chars_result result = std::to_chars(buffer, buffer+buffer_sze, val, std::chars_format::general, static_cast<int>(precision));
@@ -58,7 +58,7 @@ std::optional<FloatingPoint> strdecimal2floatingpoint(std::string_view str) noex
     long double result;
 
 // EVENTUALLY: remove macro
-#if defined(__clang__) || !defined(__GNUC__) || __GNUC__ > 8
+#if !defined(__GNUC__) || __GNUC__ > 8
     const auto parse_result = std::from_chars(str.data(), str.data() + str.size(), result, std::chars_format::fixed);
     if(parse_result.ec == std::errc::result_out_of_range) return {};
     assert(parse_result.ec == std::errc());
@@ -79,7 +79,7 @@ std::optional<FloatingPoint> strscientific2floatingpoint(std::string_view str) n
     long double result;
 
 // EVENTUALLY: remove macro
-#if defined(__clang__) || !defined(__GNUC__) || __GNUC__ > 8
+#if !defined(__GNUC__) || __GNUC__ > 8
     const auto parse_result = std::from_chars(str.data(), str.data() + str.size(), result, std::chars_format::scientific);
     if(parse_result.ec == std::errc::result_out_of_range) return {};
     assert(parse_result.ec == std::errc());
