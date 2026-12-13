@@ -134,7 +134,7 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cmake --build build_test --target ${{ inputs.target }} --config ${{ inputs.build_config }}
+        run: cmake --build build_test --target ${{ inputs.target }} --config ${{ inputs.build_config }} --parallel
 
       - name: Run
         shell: bash

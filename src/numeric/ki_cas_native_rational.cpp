@@ -279,7 +279,7 @@ bool ckd_strdecimal2rat(NativeRational* result, std::string_view str, size_t dec
     validateDecimal(str, decimal_index);
     shaveTrailingZeros(str);
 
-    if (str.size() >= MAX_NATIVE_POWER_OF_TEN) [[unlikely]] return true;
+    if (str.size() > MAX_NATIVE_POWER_OF_TEN + 1) [[unlikely]] return true;
 
     const uint64_t valIgnoringDecimal = parseDecimalAsInt(str, decimal_index);
     const uint32_t numDenTenFactors = static_cast<uint32_t>(str.size()-(decimal_index+1));
@@ -319,14 +319,14 @@ bool ckd_strscientific2rat(NativeRational* result, std::string_view str) noexcep
         const size_t size_before_shaving_leading_zeros = pre_exponent.size();
         shaveLeadingZeros(pre_exponent);
         decimal_index -= (size_before_shaving_leading_zeros - pre_exponent.size());
-        if(pre_exponent.size() >= MAX_NATIVE_POWER_OF_TEN) [[unlikely]] return true;
+        if(pre_exponent.size() > MAX_NATIVE_POWER_OF_TEN + 1) [[unlikely]] return true;
         num = parseDecimalAsInt(pre_exponent, decimal_index);
         numTenFactors -= static_cast<int32_t>(pre_exponent.size()-(decimal_index+1));
     }else{
         shaveLeadingZeros(pre_exponent);
         const size_t size_before_shaving_tail = pre_exponent.size();
         shaveTrailingZeros(pre_exponent);
-        if(pre_exponent.size() >= MAX_NATIVE_POWER_OF_TEN) [[unlikely]] return true;
+        if(pre_exponent.size() > MAX_NATIVE_POWER_OF_TEN) [[unlikely]] return true;
         num = knownfit_str2int(pre_exponent);
         numTenFactors += static_cast<int32_t>(size_before_shaving_tail - pre_exponent.size());
     }

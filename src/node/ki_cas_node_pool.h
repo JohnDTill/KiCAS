@@ -54,7 +54,8 @@ struct NodePool {
 private:
     std::vector<NodeScratchSpace> scratch_space;
     void growScratchSpaceToFit(){
-        scratch_space.resize(num_nodes);
+        if(scratch_space.size() < num_nodes) [[unlikely]]
+            scratch_space.resize(num_nodes);
     }
 
 public:

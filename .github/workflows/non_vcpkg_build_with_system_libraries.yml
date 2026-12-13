@@ -16,6 +16,6 @@ jobs:
       - name: Configure
         run: cmake -S . -B build_test -D DO_NOT_TEST_GMP_LEAKS=ON
       - name: Build
-        run: cmake --build build_test --target Tests
+        run: cmake --build build_test --target Tests --parallel
       - name: Test
         run: ctest --test-dir build_test -V
