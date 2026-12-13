@@ -6,6 +6,7 @@
 #include "ki_cas_node_set.h"
 #include "ki_cas_test_hooks.h"
 
+#include <bit>
 #include <span>
 #include <vector>
 
@@ -29,7 +30,7 @@ struct NaryHashOrdered {
         ASSERT(isNaryOrdered(a.type));
         size_t hash = hashU64(a.type);
         for(auto kid : a.kids){
-            hash = (hash << 7) ^ (hash >> 4);
+            hash = std::rotl(hash, 7);
             hash ^= hashPtr(kid);
         }
         return hash;

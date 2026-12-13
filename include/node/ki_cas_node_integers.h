@@ -43,6 +43,7 @@ struct NativeIntegerNode {
         return reinterpret_cast<const NativeIntegerNode&>(metadata);
     }
 };
+static_assert(std::is_standard_layout_v<NativeIntegerNode>);
 
 /// A node representing a big integer
 struct BigIntegerNode {
@@ -66,6 +67,7 @@ struct BigIntegerNode {
         return reinterpret_cast<const BigIntegerNode&>(metadata);
     }
 };
+static_assert(std::is_standard_layout_v<BigIntegerNode>);
 
 /// Class for interacting with integers
 class Integer {
@@ -139,13 +141,13 @@ private:
     static const NativeIntegerNode& memoiseIntNodeFromSamePoolWithOwnership(const NativeIntegerNode& node, NodePool& pool);
 
     template<bool make_copy=true, bool owns_lifetime=true>
-    static const BigIntegerNode& createInt(__mpz_struct val, NodePool& pool);
+    static const BigIntegerNode& createInt(const __mpz_struct& val, NodePool& pool);
 
     template<bool make_copy=true, bool owns_lifetime=true>
-    static const Metadata& memoiseInt(__mpz_struct val, NodePool& pool);
+    static const Metadata& memoiseInt(const __mpz_struct& val, NodePool& pool);
 
     template<bool make_copy=true, bool owns_lifetime=true>
-    static const Metadata& memoiseIntNoReduce(__mpz_struct val, NodePool& pool);
+    static const Metadata& memoiseIntNoReduce(const __mpz_struct& val, NodePool& pool);
 
     template<bool make_copy=true>
     static const Metadata& memoiseIntNode(const BigIntegerNode& node, NodePool& pool);
@@ -185,28 +187,28 @@ public:
     }
 
     /// Create an integer node, owning a copy of data
-    static const BigIntegerNode& createIntWithCopy(__mpz_struct val, NodePool& pool) {
+    static const BigIntegerNode& createIntWithCopy(const __mpz_struct& val, NodePool& pool) {
         return createInt<true>(val, pool);
     }
 
     /// Create an integer node, taking ownership of supplied data
-    static const BigIntegerNode& createIntWithOwnership(__mpz_struct val, NodePool& pool) {
+    static const BigIntegerNode& createIntWithOwnership(const __mpz_struct& val, NodePool& pool) {
         return createInt<false>(val, pool);
     }
 
     /// Retrieve or create a unique integer node, owning a copy of data
-    static const Metadata& memoiseIntWithCopy(__mpz_struct val, NodePool& pool) {
+    static const Metadata& memoiseIntWithCopy(const __mpz_struct& val, NodePool& pool) {
         return memoiseInt<true>(val, pool);
     }
 
     /// Retrieve or create a unique integer node, taking ownership of supplied data
-    static const Metadata& memoiseIntWithOwnership(__mpz_struct val, NodePool& pool) {
+    static const Metadata& memoiseIntWithOwnership(const __mpz_struct& val, NodePool& pool) {
         return memoiseInt<false>(val, pool);
     }
 
     /// Retrieve or create a unique integer node, using reference of supplied data
     /// Data owner must guarantee that lifetime exceeds node lifetime.
-    static const Metadata& memoiseIntWithReference(__mpz_struct val, NodePool& pool) {
+    static const Metadata& memoiseIntWithReference(const __mpz_struct& val, NodePool& pool) {
         return memoiseInt<false, false>(val, pool);
     }
 

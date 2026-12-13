@@ -4,6 +4,8 @@
 #include "ki_cas_node_template.h"
 #include "ki_cas_test_hooks.h"
 
+#include <type_traits>
+
 namespace KiCAS2 {
 
 namespace Node {
@@ -11,11 +13,11 @@ namespace Node {
 /// A node with 2 children
 struct BinaryNode {
     Metadata metadata;
-    const Metadata& lhs;
-    const Metadata& rhs;
+    const Metadata* lhs;
+    const Metadata* rhs;
 
     private: constexpr BinaryNode(Metadata metadata, const Metadata& lhs, const Metadata& rhs) noexcept
-        : metadata(metadata), lhs(lhs), rhs(rhs) {}
+        : metadata(metadata), lhs(&lhs), rhs(&rhs) {}
 
     public: template<Type type> static constexpr BinaryNode constexprConstruct(
             uint32_t node_index, const Metadata& lhs, const Metadata& rhs) noexcept {
@@ -24,7 +26,7 @@ struct BinaryNode {
     }
 
     BinaryNode(uint32_t node_index, Type type, const Metadata& lhs, const Metadata& rhs) NOEXCEPT_IN_RELEASE
-        : metadata(Metadata(node_index, type)), lhs(lhs), rhs(rhs) {
+        : metadata(Metadata(node_index, type)), lhs(&lhs), rhs(&rhs) {
         ASSERT(isBinary(type));
     }
 
@@ -43,13 +45,14 @@ struct BinaryNode {
     }
 
     static const Metadata& getLhs(const Metadata& metadata) NOEXCEPT_IN_RELEASE {
-        return downcast(metadata).lhs;
+        return *downcast(metadata).lhs;
     }
 
     static const Metadata& getRhs(const Metadata& metadata) NOEXCEPT_IN_RELEASE {
-        return downcast(metadata).rhs;
+        return *downcast(metadata).rhs;
     }
 };
+static_assert(std::is_standard_layout_v<BinaryNode>);
 
 /// Class for interacting with binary nodes
 class Binary {

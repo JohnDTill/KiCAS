@@ -4,6 +4,8 @@
 #include "ki_cas_node_template.h"
 #include "ki_cas_test_hooks.h"
 
+#include <type_traits>
+
 namespace KiCAS2 {
 
 namespace Node {
@@ -11,10 +13,10 @@ namespace Node {
 /// A node with 1 child
 struct UnaryNode {
     Metadata metadata;
-    const Metadata& child;
+    const Metadata* child;
 
     private: constexpr UnaryNode(Metadata metadata, const Metadata& child) noexcept
-        : metadata(metadata), child(child) {}
+        : metadata(metadata), child(&child) {}
 
     public: template<Type type> static constexpr UnaryNode constexprConstruct(
             uint32_t node_index, const Metadata& child) noexcept {
@@ -23,7 +25,7 @@ struct UnaryNode {
     }
 
     UnaryNode(uint32_t node_index, Type type, const Metadata& child) NOEXCEPT_IN_RELEASE
-        : metadata(Metadata(node_index, type)), child(child) {
+        : metadata(Metadata(node_index, type)), child(&child) {
         ASSERT(isUnary(type));
     }
 
@@ -42,9 +44,10 @@ struct UnaryNode {
     }
 
     static const Metadata& getChild(const Metadata& metadata) NOEXCEPT_IN_RELEASE {
-        return downcast(metadata).child;
+        return *downcast(metadata).child;
     }
 };
+static_assert(std::is_standard_layout_v<UnaryNode>);
 
 /// Class for interacting with unary nodes
 class Unary {

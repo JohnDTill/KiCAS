@@ -104,10 +104,7 @@ TEST_CASE( "Range of static memoised rationals" ) {
                 REQUIRE_NO_COUNT(&Rational::memoisePositiveRatNodeFromSamePoolWithOwnership(r, pool) == &expected);
             }else{
                 const NativeIntegerNode& z = NativeIntegerNode::downcast(expected);
-                if(num*den >= 0)
-                    REQUIRE_NO_COUNT(&Integer::memoisePositiveIntNodeWithCopy(z, pool).metadata == &expected)
-                else
-                    REQUIRE_NO_COUNT(&Integer::memoiseNegativeIntNodeWithCopy(z, pool).metadata == &expected)
+                REQUIRE_NO_COUNT(&Integer::memoisePositiveIntNodeWithCopy(z, pool).metadata == &expected);
             }
         }
     }
@@ -137,7 +134,8 @@ TEST_CASE( "Invalid uncanonical rational" ) {
 TEST_CASE( "Range of dynamically memoised word rationals" ) {
     NodePool pool;
 
-    NativeRational val1 = rat(max + 1, 3);
+    const uint32_t dynamic_term = (std::gcd(max + 1, 3u) == 1) ? max + 1 : max + 2;
+    NativeRational val1 = rat(dynamic_term, 3);
     val1.reduceInPlace();
     REQUIRE(!RationalTestAccessor::isStaticallyMemoised(val1));  // Verify test: in dynamic allocation range
 
@@ -152,7 +150,7 @@ TEST_CASE( "Range of dynamically memoised word rationals" ) {
     REQUIRE(&Rational::memoisePositiveRatNodeWithCopyAlreadyReduced(node1a, pool) == &node1);
     REQUIRE(&Rational::memoisePositiveRatNodeFromSamePoolWithOwnershipAlreadyReduced(node1a, pool) == &node1);
 
-    NativeRational val2 = rat(3, max + 1);
+    NativeRational val2 = rat(3, dynamic_term);
     val2.reduceInPlace();
     REQUIRE(!RationalTestAccessor::isStaticallyMemoised(val2));  // Verify test: in dynamic allocation range
 
@@ -379,5 +377,44 @@ TEST_CASE( "Conversion to big int" ) {
     }
 
     // All memory is freed
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+}
+
+TEST_CASE( "memoiseRat - big mpq reducing to integer or zero" ) {
+    {
+        NodePool pool;
+
+        // 0 / (2^64 + 5) -> TypeZero
+        __mpq_struct zero_rat = getRatWithBigDenominator(5, 0);
+        const Metadata& zero_node = Rational::memoiseRatWithCopy(zero_rat, pool);
+        REQUIRE(&zero_node == &Integer::getStaticMemoisedPositive(0).metadata);
+        REQUIRE(&Rational::memoiseRatWithOwnership(zero_rat, pool) == &zero_node);
+
+        // (3 * (2^64 + 1)) / (2^64 + 1) -> statically memoised integer 3
+        __mpq_struct small_int_rat = getRatWithBigDenominator(1);
+        mpz_mul_ui(mpq_numref(&small_int_rat), mpq_denref(&small_int_rat), 3);
+        const Metadata& small_node = Rational::memoiseRatWithCopy(small_int_rat, pool);
+        REQUIRE(&small_node == &Integer::getStaticMemoisedPositive(3).metadata);
+        REQUIRE(&Rational::memoiseRatWithOwnership(small_int_rat, pool) == &small_node);
+
+        // (100000 * (2^64 + 1)) / (2^64 + 1) -> dynamically memoised NativeIntegerNode 100000
+        constexpr uint64_t large_val = 100000;
+        __mpq_struct large_int_rat = getRatWithBigDenominator(1);
+        mpz_mul_ui(mpq_numref(&large_int_rat), mpq_denref(&large_int_rat), static_cast<unsigned long>(large_val));
+        const Metadata& large_node = Rational::memoiseRatWithCopy(large_int_rat, pool);
+        REQUIRE(large_node.type == TypeIntNativePos);
+        REQUIRE(&large_node == &Integer::memoiseIntPositive(large_val, pool).metadata);
+        REQUIRE(&Rational::memoiseRatWithOwnership(large_int_rat, pool) == &large_node);
+
+        // (-100000 * (2^64 + 1)) / (2^64 + 1) -> dynamically memoised NativeIntegerNode -100000
+        __mpq_struct neg_large_int_rat = getRatWithBigDenominator(1);
+        mpz_mul_ui(mpq_numref(&neg_large_int_rat), mpq_denref(&neg_large_int_rat), static_cast<unsigned long>(large_val));
+        mpz_neg(mpq_numref(&neg_large_int_rat), mpq_numref(&neg_large_int_rat));
+        const Metadata& neg_large_node = Rational::memoiseRatWithCopy(neg_large_int_rat, pool);
+        REQUIRE(neg_large_node.type == TypeIntNativeNeg);
+        REQUIRE(&neg_large_node == &Integer::memoiseIntNegative(large_val, pool).metadata);
+        REQUIRE(&Rational::memoiseRatWithOwnership(neg_large_int_rat, pool) == &neg_large_node);
+    }
+
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }

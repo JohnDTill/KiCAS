@@ -29,7 +29,7 @@ struct NodeStack {
 
     std::span<const Metadata* const> lastFrame() const NOEXCEPT_IN_RELEASE {
         ASSERT(!frames.empty());
-        return std::span<const Metadata* const>(&data[frames.back()], data.size() - frames.back());
+        return std::span<const Metadata* const>(data.data() + frames.back(), data.size() - frames.back());
     }
 
     void removeFromLastFrame(const Metadata& val) NOEXCEPT_IN_RELEASE {
@@ -40,12 +40,12 @@ struct NodeStack {
         for(size_t i = frames.back(); i < frame_end; i++){
             if(data[i] == &val){
                 num_removed++;
-            }else{
+            }else if(num_removed != 0){
                 data[i-num_removed] = data[i];
             }
         }
 
-        frames.resize(frame_end - num_removed);
+        data.resize(frame_end - num_removed);
     }
 
     // void Ctx::flatten(Op op, StackIndex frame_start) alloc_except {

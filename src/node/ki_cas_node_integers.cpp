@@ -17,7 +17,7 @@ const NativeIntegerNode& Integer::createIntNoMemoise(uint64_t val, NodePool& poo
 
     void* ptr = pool.mem.allocate(sizeof(NativeIntegerNode), alignof(NativeIntegerNode));
     const Type type = is_positive ? TypeIntNativePos : TypeIntNativeNeg;
-    const NativeIntegerNode& node = *new (ptr) NativeIntegerNode(pool.num_nodes++, val, type);
+    const NativeIntegerNode& node = *new (ptr) NativeIntegerNode(pool.claimNodeIndex(), val, type);
     REGISTER_NODE(pool, node);
 
     return node;
@@ -26,26 +26,27 @@ template const NativeIntegerNode& Integer::createIntNoMemoise<false>(uint64_t va
 template const NativeIntegerNode& Integer::createIntNoMemoise<true>(uint64_t val, NodePool& pool);
 
 template<bool make_copy, bool owns_lifetime>
-const BigIntegerNode& Integer::createInt(__mpz_struct val, NodePool& pool) {
+const BigIntegerNode& Integer::createInt(const __mpz_struct& val, NodePool& pool) {
     static_assert(owns_lifetime || !make_copy);  // Copy w/out tracking is invalid
 
+    __mpz_struct stored;
     if constexpr (make_copy){
-        __mpz_struct copy;
-        mpz_init_set(&copy, &val);
-        val = copy;
+        mpz_init_set(&stored, &val);
+    }else{
+        stored = val;
     }
 
     void* ptr = pool.mem.allocate(sizeof(BigIntegerNode), alignof(BigIntegerNode));
-    BigIntegerNode& node = *new (ptr) BigIntegerNode(pool.num_nodes++, val);
+    BigIntegerNode& node = *new (ptr) BigIntegerNode(pool.claimNodeIndex(), stored);
     REGISTER_NODE(pool, node);
 
     if constexpr (owns_lifetime) pool.int_manager.to_free.push_back(&node.payload);
 
     return node;
 }
-template const BigIntegerNode& Integer::createInt<false,false>(__mpz_struct val, NodePool& pool);
-template const BigIntegerNode& Integer::createInt<false,true>(__mpz_struct val, NodePool& pool);
-template const BigIntegerNode& Integer::createInt<true,true>(__mpz_struct val, NodePool& pool);
+template const BigIntegerNode& Integer::createInt<false,false>(const __mpz_struct& val, NodePool& pool);
+template const BigIntegerNode& Integer::createInt<false,true>(const __mpz_struct& val, NodePool& pool);
+template const BigIntegerNode& Integer::createInt<true,true>(const __mpz_struct& val, NodePool& pool);
 
 template<bool is_positive>
 const NativeIntegerNode& Integer::memoiseIntDynamic(uint64_t val, NodePool& pool) {
@@ -60,7 +61,7 @@ template const NativeIntegerNode& Integer::memoiseIntDynamic<false>(uint64_t val
 template const NativeIntegerNode& Integer::memoiseIntDynamic<true>(uint64_t val, NodePool& pool);
 
 template<bool make_copy, bool owns_lifetime>
-const Metadata& Integer::memoiseInt(__mpz_struct val, NodePool& pool) {
+const Metadata& Integer::memoiseInt(const __mpz_struct& val, NodePool& pool) {
     static_assert(owns_lifetime || !make_copy);  // Copy w/out tracking is invalid
 
     constexpr int WORDS_PER_64BITS = sizeof(uint64_t)/sizeof(mp_limb_t);
@@ -73,7 +74,8 @@ const Metadata& Integer::memoiseInt(__mpz_struct val, NodePool& pool) {
 
         if constexpr (!make_copy && owns_lifetime){
             // Free value since we are the owner
-            mpz_clear(&val);
+            __mpz_struct tmp = val;
+            mpz_clear(&tmp);
         }
 
         return is_positive ? memoiseInt<true>(v, pool) : memoiseInt<false>(v, pool);
@@ -81,12 +83,12 @@ const Metadata& Integer::memoiseInt(__mpz_struct val, NodePool& pool) {
 
     return memoiseIntNoReduce<make_copy, owns_lifetime>(val, pool);
 }
-template const Metadata& Integer::memoiseInt<false,true>(__mpz_struct val, NodePool& pool);
-template const Metadata& Integer::memoiseInt<true,true>(__mpz_struct val, NodePool& pool);
-template const Metadata& Integer::memoiseInt<false,false>(__mpz_struct val, NodePool& pool);
+template const Metadata& Integer::memoiseInt<false,true>(const __mpz_struct& val, NodePool& pool);
+template const Metadata& Integer::memoiseInt<true,true>(const __mpz_struct& val, NodePool& pool);
+template const Metadata& Integer::memoiseInt<false,false>(const __mpz_struct& val, NodePool& pool);
 
 template<bool make_copy, bool owns_lifetime>
-const Metadata& Integer::memoiseIntNoReduce(__mpz_struct val, NodePool& pool) {
+const Metadata& Integer::memoiseIntNoReduce(const __mpz_struct& val, NodePool& pool) {
     static_assert(owns_lifetime || !make_copy);  // Copy w/out tracking is invalid
 
     constexpr int WORDS_PER_64BITS = sizeof(uint64_t)/sizeof(mp_limb_t);
@@ -94,13 +96,17 @@ const Metadata& Integer::memoiseIntNoReduce(__mpz_struct val, NodePool& pool) {
 
     const auto [node, inserted] = pool.int_manager.memoised_big.tryEmplace(
         &val, [&]() -> const BigIntegerNode& { return createInt<make_copy, owns_lifetime>(val, pool); });
-    if constexpr (!make_copy && owns_lifetime)
-        if(!inserted) mpz_clear(&val);
+    if constexpr (!make_copy && owns_lifetime){
+        if(!inserted){
+            __mpz_struct tmp = val;
+            mpz_clear(&tmp);
+        }
+    }
     return node;
 }
-template const Metadata& Integer::memoiseIntNoReduce<false,true>(__mpz_struct val, NodePool& pool);
-template const Metadata& Integer::memoiseIntNoReduce<true,true>(__mpz_struct val, NodePool& pool);
-template const Metadata& Integer::memoiseIntNoReduce<false,false>(__mpz_struct val, NodePool& pool);
+template const Metadata& Integer::memoiseIntNoReduce<false,true>(const __mpz_struct& val, NodePool& pool);
+template const Metadata& Integer::memoiseIntNoReduce<true,true>(const __mpz_struct& val, NodePool& pool);
+template const Metadata& Integer::memoiseIntNoReduce<false,false>(const __mpz_struct& val, NodePool& pool);
 
 template<bool is_positive>
 const NativeIntegerNode& Integer::memoiseIntNodeWithCopy(const NativeIntegerNode& node, NodePool& pool) {
@@ -156,12 +162,6 @@ const Metadata& Integer::memoiseIntNodeNoReduce(const BigIntegerNode& node, Node
             if constexpr (make_copy) return createInt<true>(node.payload, pool);
             else return node;
         });
-    if constexpr (!make_copy){
-        if(!inserted){
-            __mpz_struct deletable = node.payload;
-            mpz_clear(&deletable);
-        }
-    }
     return stored;
 }
 

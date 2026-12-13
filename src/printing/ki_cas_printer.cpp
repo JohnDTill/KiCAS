@@ -126,38 +126,38 @@ template<bool exp_is_positive>
 static void powerAppendTypesetRational(std::string& out, const BinaryNode& n, TypesetContext ctx){
     ASSERT(ctx.prec <= PrecPow);  // No need to wrap since top precedence
 
-    const NativeRational exp = NativeRationalNode::downcast(n.rhs).payload;
+    const NativeRational exp = NativeRationalNode::downcast(*n.rhs).payload;
 
     if(exp.num == 1){
         ctx.prec = PrecNone;
         if constexpr (exp_is_positive){
             if(exp.den == 2){
                 out += "⁜sqrt⏴";
-                appendTypeset(out, n.lhs, ctx);
+                appendTypeset(out, *n.lhs, ctx);
                 out += "⏵";
             }else{
                 out += "⁜nrt⏴";
                 write_native_int(out, exp.den);
                 out += "⏵⏴";
-                appendTypeset(out, n.lhs, ctx);
+                appendTypeset(out, *n.lhs, ctx);
                 out += "⏵";
             }
         }else{
             if(exp.den == 2){
                 out += "⁜frac⏴1⏵⏴⁜sqrt⏴";
-                appendTypeset(out, n.lhs, ctx);
+                appendTypeset(out, *n.lhs, ctx);
                 out += "⏵⏵";
             }else{
                 out += "⁜frac⏴1⏵⏴⁜nrt⏴";
                 write_native_int(out, exp.den);
                 out += "⏵⏴";
-                appendTypeset(out, n.lhs, ctx);
+                appendTypeset(out, *n.lhs, ctx);
                 out += "⏵⏵";
             }
         }
     }else{
         ctx.prec = PrecPow;
-        appendTypeset(out, n.lhs, ctx);
+        appendTypeset(out, *n.lhs, ctx);
         if constexpr (exp_is_positive) out += "⁜^⏴";
         else out += "⁜^⏴-";
         ctx.prec = PrecNone;
@@ -171,16 +171,16 @@ static void powerAppendTypeset(std::string& out, const Metadata& node, TypesetCo
 
     const BinaryNode& n = BinaryNode::downcast(node);
 
-    if(n.rhs.type == TypeRatNativePos){
+    if(n.rhs->type == TypeRatNativePos){
         powerAppendTypesetRational<true>(out, n, ctx);
-    }else if(n.rhs.type == TypeRatNativeNeg){
+    }else if(n.rhs->type == TypeRatNativeNeg){
         powerAppendTypesetRational<false>(out, n, ctx);
     }else{
         ctx.prec = PrecPow;
-        appendTypeset(out, n.lhs, ctx);
+        appendTypeset(out, *n.lhs, ctx);
         out += "⁜^⏴";
         ctx.prec = PrecNone;
-        appendTypeset(out, n.rhs, ctx);
+        appendTypeset(out, *n.rhs, ctx);
         out += "⏵";
     }
 }

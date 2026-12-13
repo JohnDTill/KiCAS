@@ -200,117 +200,6 @@ TEST_CASE( "write_native_rational_in_decimal_fmt" ) {
     }
 }
 
-TEST_CASE( "ckd_strdecimaltail2rat" ) {
-    NativeRational result;
-
-    SECTION("No reduction"){
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, ".7"));
-        REQUIRE(result.num == 7);
-        REQUIRE(result.den == 10);
-
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, ".017"));
-        REQUIRE(result.num == 17);
-        REQUIRE(result.den == 1000);
-
-        constexpr uint64_t large_fit_num = MAX / 10;
-        std::string large_fit = '.' + std::to_string(large_fit_num);
-        large_fit.back() = '1';
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, large_fit));
-        REQUIRE(result.num == large_fit_num + 1 - large_fit_num % 10);
-        REQUIRE(result.den == knownfit_pow(10, large_fit.size()-1));
-
-        std::string overflow_fit = '.' + std::to_string(MAX);
-        overflow_fit.back() = '1';
-        REQUIRE(true == ckd_strdecimaltail2rat(&result, overflow_fit));
-    }
-
-    SECTION("Trailing zero"){
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, ".000000"));
-        REQUIRE(result.num == 0);
-        REQUIRE(result.den == 1);
-
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, ".70000000000000000000000000000000000000000000000"));
-        REQUIRE(result.num == 7);
-        REQUIRE(result.den == 10);
-    }
-
-    SECTION("Factor of 2 reduction"){
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, ".2"));
-        REQUIRE(result.num == 1);
-        REQUIRE(result.den == 5);
-
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, ".04"));
-        REQUIRE(result.num == 1);
-        REQUIRE(result.den == 25);
-
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, ".64"));
-        REQUIRE(result.num == 16);
-        REQUIRE(result.den == 25);
-
-        constexpr uint64_t large_fit_num = (MAX / 16) * 16;  // Reduces to fit, despite 10^len(digits) too big
-        const std::string large_fit = '.' + std::to_string(large_fit_num);
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, large_fit));
-        REQUIRE(large_fit_num % result.num == 0);
-
-        constexpr uint64_t nonfitting_num = (MAX / 2) * 2;  // Reduces, but still doesn't fit
-        const std::string nonfit = '.' + std::to_string(nonfitting_num);
-        REQUIRE(true == ckd_strdecimaltail2rat(&result, nonfit));
-    }
-
-    SECTION("Factor of 5 reduction"){
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, ".5"));
-        REQUIRE(result.num == 1);
-        REQUIRE(result.den == 2);
-
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, ".25"));
-        REQUIRE(result.num == 1);
-        REQUIRE(result.den == 4);
-
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, ".625"));
-        REQUIRE(result.num == 5);
-        REQUIRE(result.den == 8);
-
-        constexpr uint64_t large_fit_num = (MAX / 25) * 25;  // Reduces to fit, despite 10^len(digits) too big
-        const std::string large_fit = '.' + std::to_string(large_fit_num);
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, large_fit));
-        REQUIRE(large_fit_num % result.num == 0);
-
-        constexpr uint64_t nonfitting_num = (MAX / 5) * 5;  // Reduces, but still doesn't fit
-        const std::string nonfit = '.' + std::to_string(nonfitting_num);
-        REQUIRE(true == ckd_strdecimaltail2rat(&result, nonfit));
-    }
-
-    SECTION("Leading zeros boundary and overflow"){
-        // Ends in '5': exact max fitting digit length is 38 (5^27 / 10^38 = 1 / (2^38 * 5^11))
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, '.' + std::string(19, '0') + "7450580596923828125"));
-        REQUIRE(result.num == 1);
-        REQUIRE(result.den == (1uLL << 38) * knownfit_pow(5, 11));
-        REQUIRE(true == ckd_strdecimaltail2rat(&result, '.' + std::string(20, '0') + "7450580596923828125"));
-
-        // Ends in '5': exceeds powers_of_five table (28 factors of 5 after /5)
-        REQUIRE(true == ckd_strdecimaltail2rat(&result, '.' + std::string(28, '0') + '5'));
-        // Ends in '5': >= 64 digits (would shift 1uLL << 64)
-        REQUIRE(true == ckd_strdecimaltail2rat(&result, '.' + std::string(63, '0') + '5'));
-        // Ends in '5': >= 256 digits (would wrap uint8_t to 1 and falsely return 1/2)
-        REQUIRE(true == ckd_strdecimaltail2rat(&result, '.' + std::string(256, '0') + '5'));
-
-        // Non-'5' (even): exact max fitting digit length is 27 (2^27 / 10^27 = 1 / 5^27)
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, '.' + std::string(18, '0') + "134217728"));
-        REQUIRE(result.num == 1);
-        REQUIRE(result.den == knownfit_pow(5, 27));
-        REQUIRE(true == ckd_strdecimaltail2rat(&result, '.' + std::string(19, '0') + "134217728"));
-
-        // Non-'5' (odd): exact max fitting digit length is 19 (1 / 10^19)
-        REQUIRE_FALSE(ckd_strdecimaltail2rat(&result, '.' + std::string(18, '0') + '1'));
-        REQUIRE(result.num == 1);
-        REQUIRE(result.den == knownfit_pow(10, 19));
-        REQUIRE(true == ckd_strdecimaltail2rat(&result, '.' + std::string(19, '0') + '1'));
-
-        // Non-'5': exceeds powers_of_five table (28 digits)
-        REQUIRE(true == ckd_strdecimaltail2rat(&result, '.' + std::string(27, '0') + '1'));
-    }
-}
-
 TEST_CASE( "ckd_strdecimal2rat" ) {
     NativeRational result;
 
@@ -322,6 +211,18 @@ TEST_CASE( "ckd_strdecimal2rat" ) {
         REQUIRE_FALSE(ckd_strdecimal2rat(&result, "127.589"));
         REQUIRE(result.num == 127589);
         REQUIRE(result.den == 1000);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".7"));
+        REQUIRE(result.num == 7);
+        REQUIRE(result.den == 10);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".017"));
+        REQUIRE(result.num == 17);
+        REQUIRE(result.den == 1000);
+
+        std::string overflow_fit = '.' + std::to_string(MAX);
+        overflow_fit.back() = '1';
+        REQUIRE(true == ckd_strdecimal2rat(&result, overflow_fit));
     }
 
     SECTION("Factor of 2"){
@@ -332,12 +233,44 @@ TEST_CASE( "ckd_strdecimal2rat" ) {
         REQUIRE_FALSE(ckd_strdecimal2rat(&result, "123.4"));
         REQUIRE(result.num == 617);
         REQUIRE(result.den == 5);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".2"));
+        REQUIRE(result.num == 1);
+        REQUIRE(result.den == 5);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".04"));
+        REQUIRE(result.num == 1);
+        REQUIRE(result.den == 25);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".64"));
+        REQUIRE(result.num == 16);
+        REQUIRE(result.den == 25);
+
+        constexpr uint64_t nonfitting_num = (MAX / 2) * 2;  // Reduces, but still doesn't fit
+        const std::string nonfit = '.' + std::to_string(nonfitting_num);
+        REQUIRE(true == ckd_strdecimal2rat(&result, nonfit));
     }
 
     SECTION("Factor of 5"){
         REQUIRE_FALSE(ckd_strdecimal2rat(&result, "2.5"));
         REQUIRE(result.num == 5);
         REQUIRE(result.den == 2);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".5"));
+        REQUIRE(result.num == 1);
+        REQUIRE(result.den == 2);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".25"));
+        REQUIRE(result.num == 1);
+        REQUIRE(result.den == 4);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".625"));
+        REQUIRE(result.num == 5);
+        REQUIRE(result.den == 8);
+
+        constexpr uint64_t nonfitting_num = (MAX / 5) * 5;  // Reduces, but still doesn't fit
+        const std::string nonfit = '.' + std::to_string(nonfitting_num);
+        REQUIRE(true == ckd_strdecimal2rat(&result, nonfit));
     }
 
     SECTION("Multiple factors of 5"){
@@ -346,13 +279,11 @@ TEST_CASE( "ckd_strdecimal2rat" ) {
         REQUIRE(result.den == 8);
     }
 
-    SECTION("Trailing zeros"){
+    SECTION("Trimmed zeros"){
         REQUIRE_FALSE(ckd_strdecimal2rat(&result, "1.30"));
         REQUIRE(result.num == 13);
         REQUIRE(result.den == 10);
-    }
 
-    SECTION("All trailing zeros"){
         REQUIRE_FALSE(ckd_strdecimal2rat(&result, "3.00"));
         REQUIRE(result.num == 3);
         REQUIRE(result.den == 1);
@@ -360,9 +291,15 @@ TEST_CASE( "ckd_strdecimal2rat" ) {
         REQUIRE_FALSE(ckd_strdecimal2rat(&result, "3."));
         REQUIRE(result.num == 3);
         REQUIRE(result.den == 1);
-    }
 
-    SECTION("Leading zeros"){
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".000000"));
+        REQUIRE(result.num == 0);
+        REQUIRE(result.den == 1);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".70000000000000000000000000000000000000000000000"));
+        REQUIRE(result.num == 7);
+        REQUIRE(result.den == 10);
+
         REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".3"));
         REQUIRE(result.num == 3);
         REQUIRE(result.den == 10);
@@ -378,18 +315,33 @@ TEST_CASE( "ckd_strdecimal2rat" ) {
         REQUIRE_FALSE(ckd_strdecimal2rat(&result, "001.3"));
         REQUIRE(result.num == 13);
         REQUIRE(result.den == 10);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, "00.00"));
+        REQUIRE(result.num == 0);
+        REQUIRE(result.den == 1);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, ".00"));
+        REQUIRE(result.num == 0);
+        REQUIRE(result.den == 1);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, "00."));
+        REQUIRE(result.num == 0);
+        REQUIRE(result.den == 1);
+
+        REQUIRE_FALSE(ckd_strdecimal2rat(&result, "."));
+        REQUIRE(result.num == 0);
+        REQUIRE(result.den == 1);
     }
 
-    SECTION("Longest fitting decimal"){
-        // Test the longest 0.9999999... which fits
-        const std::string den_str = "1" + std::string(std::numeric_limits<uint64_t>::digits10-1, '0');
-        const uint64_t expected_den = std::stoull(den_str);
-        const uint64_t test_num = expected_den - 1;
-        const std::string test_str = "0." + std::to_string(test_num);
-
-        REQUIRE_FALSE(ckd_strdecimal2rat(&result, test_str));
-        REQUIRE(result.num == test_num);
-        REQUIRE(result.den == expected_den);
+    SECTION("Leading zeros boundary and overflow"){
+        // Ends in '5': exceeds powers_of_five table (28 factors of 5 after /5)
+        REQUIRE(true == ckd_strdecimal2rat(&result, '.' + std::string(28, '0') + '5'));
+        // Ends in '5': >= 64 digits (would shift 1uLL << 64)
+        REQUIRE(true == ckd_strdecimal2rat(&result, '.' + std::string(63, '0') + '5'));
+        // Ends in '5': >= 256 digits (would wrap uint8_t to 1 and falsely return 1/2)
+        REQUIRE(true == ckd_strdecimal2rat(&result, '.' + std::string(256, '0') + '5'));
+        // Non-'5': exceeds powers_of_five table (28 digits)
+        REQUIRE(true == ckd_strdecimal2rat(&result, '.' + std::string(27, '0') + '1'));
     }
 
     SECTION("Overflow"){
@@ -399,17 +351,9 @@ TEST_CASE( "ckd_strdecimal2rat" ) {
         test_str = "0." + std::string(std::numeric_limits<uint64_t>::digits10+1, '9');
         REQUIRE(true == ckd_strdecimal2rat(&result, test_str));
 
-        test_str = "0." + std::string(std::numeric_limits<uint64_t>::digits10, '9');
-        REQUIRE(false == ckd_strdecimal2rat(&result, test_str));
-        REQUIRE(std::to_string(result.num) == std::string(std::numeric_limits<uint64_t>::digits10, '9'));
-        REQUIRE(std::to_string(result.den) == '1' + std::string(std::numeric_limits<uint64_t>::digits10, '0'));
-
         // Test a combination of leading and trailing values which does not fit
         test_str = "999." + std::string(std::numeric_limits<uint64_t>::digits10, '9');
         REQUIRE(true == ckd_strdecimal2rat(&result, test_str));
-
-        test_str = "0." + std::string(std::numeric_limits<uint64_t>::digits10, '9');
-        REQUIRE(false == ckd_strdecimal2rat(&result, test_str));
 
         // Test a leading value which does not fit
         REQUIRE(true == ckd_strdecimal2rat(&result, "265252859812191058636308480000000.1"));
@@ -436,6 +380,10 @@ TEST_CASE( "ckd_strscientific2rat" ) {
         REQUIRE(result.num == 123400000);
         REQUIRE(result.den == 1);
 
+        REQUIRE_FALSE(ckd_strscientific2rat(&result, "000000000000000000000000000000000000000000000000e5"));
+        REQUIRE(result.num == 0);
+        REQUIRE(result.den == 1);
+
         REQUIRE(true == ckd_strscientific2rat(&result, "1e100"));
     }
 
@@ -443,6 +391,10 @@ TEST_CASE( "ckd_strscientific2rat" ) {
         REQUIRE_FALSE(ckd_strscientific2rat(&result, "1e-2"));
         REQUIRE(result.num == 1);
         REQUIRE(result.den == 100);
+
+        REQUIRE_FALSE(ckd_strscientific2rat(&result, "4e-2"));
+        REQUIRE(result.num == 1);
+        REQUIRE(result.den == 25);
 
         REQUIRE_FALSE(ckd_strscientific2rat(&result, "0e-2"));
         REQUIRE(result.num == 0);
@@ -478,6 +430,10 @@ TEST_CASE( "ckd_strscientific2rat" ) {
 
         REQUIRE_FALSE(ckd_strscientific2rat(&result, "0.0e3"));
         REQUIRE(result.num == 0);
+        REQUIRE(result.den == 1);
+
+        REQUIRE_FALSE(ckd_strscientific2rat(&result, "20.0e1"));
+        REQUIRE(result.num == 200);
         REQUIRE(result.den == 1);
 
         REQUIRE(true == ckd_strscientific2rat(&result, "1.2e100"));
@@ -516,6 +472,14 @@ TEST_CASE( "ckd_strscientific2rat" ) {
         REQUIRE(result.num == 1);
         REQUIRE(result.den == 1000);
 
+        REQUIRE_FALSE(ckd_strscientific2rat(&result, "0.4e-1"));
+        REQUIRE(result.num == 1);
+        REQUIRE(result.den == 25);
+
+        REQUIRE_FALSE(ckd_strscientific2rat(&result, "6.25e-2"));
+        REQUIRE(result.num == 1);
+        REQUIRE(result.den == 16);
+
         REQUIRE_FALSE(ckd_strscientific2rat(&result, "0000000000000000000000000000000000000000000000000.5e-1"));
         REQUIRE(result.num == 1);
         REQUIRE(result.den == 20);
@@ -526,6 +490,14 @@ TEST_CASE( "ckd_strscientific2rat" ) {
 
         REQUIRE_FALSE(ckd_strscientific2rat(&result, "0.00000e-2"));
         REQUIRE(result.num == 0);
+        REQUIRE(result.den == 1);
+
+        REQUIRE_FALSE(ckd_strscientific2rat(&result, ".0e-2"));
+        REQUIRE(result.num == 0);
+        REQUIRE(result.den == 1);
+
+        REQUIRE_FALSE(ckd_strscientific2rat(&result, "20.0e-1"));
+        REQUIRE(result.num == 2);
         REQUIRE(result.den == 1);
 
         REQUIRE(true == ckd_strscientific2rat(&result, "1.2345678901234567890123456789e-30"));

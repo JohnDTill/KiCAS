@@ -5,6 +5,8 @@
 #include "ki_cas_node_set.h"
 #include "ki_cas_test_hooks.h"
 
+#include <cstdlib>
+
 namespace KiCAS2 {
 
 namespace Node {
@@ -16,7 +18,7 @@ struct NativeRatKey {
 
 struct NativeRatHash {
     static size_t hashParts(uint64_t num, uint64_t den, Type type) noexcept {
-        return hashU64(num) ^ hashU64(den ^ (static_cast<uint64_t>(type) << 48));
+        return hashU64(num ^ (den * 0x9e3779b97f4a7c15ULL) ^ (static_cast<uint64_t>(type) << 48));
     }
 
     size_t operator()(const NativeRationalNode* a) const noexcept {
@@ -42,11 +44,18 @@ struct NativeRatEquality {
 
 struct mpqHash {
     size_t operator()(const __mpq_struct* a) const NOEXCEPT_IN_RELEASE {
-        ASSERT(std::abs(a->_mp_num._mp_size) * sizeof(mp_limb_t) > sizeof(uint64_t) ||
-               std::abs(a->_mp_den._mp_size) * sizeof(mp_limb_t) > sizeof(uint64_t));
-        return hashU64(
-            (static_cast<uint64_t>(a->_mp_num._mp_d[0]) ^ static_cast<uint64_t>(a->_mp_num._mp_size)) ^
-            ((static_cast<uint64_t>(a->_mp_den._mp_d[0]) ^ static_cast<uint64_t>(a->_mp_den._mp_size)) << 12));
+        const int num_limbs = std::abs(a->_mp_num._mp_size);
+        const int den_limbs = a->_mp_den._mp_size;
+        ASSERT(num_limbs * sizeof(mp_limb_t) > sizeof(uint64_t) ||
+               den_limbs * sizeof(mp_limb_t) > sizeof(uint64_t));
+        ASSERT(num_limbs >= 1 && den_limbs >= 1);
+        const uint64_t h_num = static_cast<uint64_t>(a->_mp_num._mp_d[0]) ^
+            (static_cast<uint64_t>(a->_mp_num._mp_d[num_limbs - 1]) * 0x9e3779b97f4a7c15ULL) ^
+            static_cast<uint64_t>(a->_mp_num._mp_size);
+        const uint64_t h_den = static_cast<uint64_t>(a->_mp_den._mp_d[0]) ^
+            (static_cast<uint64_t>(a->_mp_den._mp_d[den_limbs - 1]) * 0x9e3779b97f4a7c15ULL) ^
+            static_cast<uint64_t>(den_limbs);
+        return hashU64(h_num ^ (h_den << 12));
     }
     size_t operator()(const BigRationalNode* a) const NOEXCEPT_IN_RELEASE {
         return (*this)(&a->payload);

@@ -1,11 +1,33 @@
 # Verifies that each specified library resolves to a dynamic library (for LGPL compliance).
 function(verify_dynamic_libraries)
-    set(multiValueArgs LIBS HINTS)
+    set(multiValueArgs LIBS HINTS LINK_LIBRARIES)
     cmake_parse_arguments(ARG "" "" "${multiValueArgs}" ${ARGN})
 
     foreach(lib_name IN LISTS ARG_LIBS)
-        unset(_resolved_lib CACHE)
-        find_library(_resolved_lib NAMES ${lib_name} lib${lib_name} HINTS ${ARG_HINTS})
+        set(_resolved_lib "")
+
+        # Prefer verifying the exact library path already resolved by pkg-config / target link libs
+        foreach(_cand IN LISTS ARG_LINK_LIBRARIES)
+            if(EXISTS "${_cand}")
+                get_filename_component(_cand_name "${_cand}" NAME)
+                if(_cand_name MATCHES "^(lib)?${lib_name}(\\.|-|_)")
+                    set(_resolved_lib "${_cand}")
+                    break()
+                endif()
+            endif()
+        endforeach()
+
+        if(NOT _resolved_lib)
+            unset(_found_lib CACHE)
+            if(ARG_HINTS)
+                find_library(_found_lib NAMES ${lib_name} lib${lib_name} HINTS ${ARG_HINTS} NO_DEFAULT_PATH)
+            endif()
+            if(NOT _found_lib)
+                find_library(_found_lib NAMES ${lib_name} lib${lib_name})
+            endif()
+            set(_resolved_lib "${_found_lib}")
+        endif()
+
         if(NOT _resolved_lib)
             message(FATAL_ERROR "Could not locate library '${lib_name}' to verify dynamic linkage.")
         endif()

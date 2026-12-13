@@ -2,6 +2,7 @@
 
 #include "ki_cas_native_integer.h"
 
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -16,6 +17,10 @@ TEST_CASE( "confirm_32bit" ) {
     REQUIRE(sizeof(size_t)*8 == 32);
     std::cout << "Confirmed program under test is 32-bit." << std::endl;
 }
+#endif
+
+#ifdef CONFIRM_BIG_ENDIAN_COMPILATION
+static_assert(std::endian::native == std::endian::big);
 #endif
 
 TEST_CASE( "ckd_add" ) {

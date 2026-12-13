@@ -9,7 +9,7 @@ using namespace KiCAS2::Node;
 TEST_CASE( "Unary - create" ) {
     NodePool pool;
     const UnaryNode& node = Unary::createUnary<TypeLogicalNot>(FALSE, pool);
-    REQUIRE(&node.child == &FALSE);
+    REQUIRE(node.child == &FALSE);
     REQUIRE(node.metadata.type == TypeLogicalNot);
 }
 

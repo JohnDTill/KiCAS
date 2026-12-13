@@ -47,6 +47,7 @@ struct NativeRationalNode {
         return reinterpret_cast<const NativeRationalNode&>(metadata);
     }
 };
+static_assert(std::is_standard_layout_v<NativeRationalNode>);
 
 /// A node representing a big rational
 struct BigRationalNode {
@@ -70,6 +71,7 @@ struct BigRationalNode {
         return reinterpret_cast<const BigRationalNode&>(metadata);
     }
 };
+static_assert(std::is_standard_layout_v<BigRationalNode>);
 
 /// Class for interacting with rationals
 class Rational {
@@ -134,7 +136,7 @@ private:
     }
 
     template<bool make_copy=true>
-    static const BigRationalNode& createRat(__mpq_struct val, NodePool& pool);
+    static const BigRationalNode& createRat(const __mpq_struct& val, NodePool& pool);
 
     static constexpr bool isStaticallyMemoised(const NativeRational& __restrict val) noexcept {
         return val.num <= staticMemoisedTermMax && val.den <= staticMemoisedTermMax;
@@ -155,10 +157,10 @@ private:
     }
 
     template<bool make_copy=true>
-    static const Metadata& memoiseRat(__mpq_struct val, NodePool& pool);
+    static const Metadata& memoiseRat(const __mpq_struct& val, NodePool& pool);
 
     template<bool make_copy=true>
-    static const BigRationalNode& memoiseRatNoReduce(__mpq_struct val, NodePool& pool);
+    static const BigRationalNode& memoiseRatNoReduce(const __mpq_struct& val, NodePool& pool);
 
     template<bool is_positive, bool is_val_reduced>
     static const Metadata& memoiseRatNodeWithCopy(const NativeRationalNode& node, NodePool& pool) {
@@ -189,11 +191,11 @@ public:
         return createRational<false>(val, pool);
     }
 
-    static const BigRationalNode& createRatWithCopy(__mpq_struct val, NodePool& pool) {
+    static const BigRationalNode& createRatWithCopy(const __mpq_struct& val, NodePool& pool) {
         return createRat<true>(val, pool);
     }
 
-    static const BigRationalNode& createRatWithOwnership(__mpq_struct val, NodePool& pool) {
+    static const BigRationalNode& createRatWithOwnership(const __mpq_struct& val, NodePool& pool) {
         return createRat<false>(val, pool);
     }
 
@@ -213,19 +215,19 @@ public:
         return memoiseRational<false, true>(val, pool);
     }
 
-    static const Metadata& memoiseRatWithCopy(__mpq_struct val, NodePool& pool) {
+    static const Metadata& memoiseRatWithCopy(const __mpq_struct& val, NodePool& pool) {
         return memoiseRat<true>(val, pool);
     }
 
-    static const Metadata& memoiseRatWithOwnership(__mpq_struct val, NodePool& pool) {
+    static const Metadata& memoiseRatWithOwnership(const __mpq_struct& val, NodePool& pool) {
         return memoiseRat<false>(val, pool);
     }
 
-    static const Metadata& memoiseRatWithCopyAlreadyReduced(__mpq_struct val, NodePool& pool) {
+    static const Metadata& memoiseRatWithCopyAlreadyReduced(const __mpq_struct& val, NodePool& pool) {
         return memoiseRatNoReduce<true>(val, pool);
     }
 
-    static const Metadata& memoiseRatWithOwnershipAlreadyReduced(__mpq_struct val, NodePool& pool) {
+    static const Metadata& memoiseRatWithOwnershipAlreadyReduced(const __mpq_struct& val, NodePool& pool) {
         return memoiseRatNoReduce<false>(val, pool);
     }
 

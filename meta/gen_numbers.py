@@ -5,12 +5,11 @@ from math import gcd
 
 from codegen_task import NodeRegistry, write_if_changed
 
-# PREMEMOISED_INT_MAX = 2**16 - 1
-PREMEMOISED_INT_MAX = 150
+PREMEMOISED_INT_MAX = 1024
 PREMEMOISED_INT_MIN = -PREMEMOISED_INT_MAX
 
-# PREMEMOISED_RAT_MAP_MAX = 2**8 - 1
-PREMEMOISED_RAT_MAP_MAX = 12
+PREMEMOISED_RAT_MAP_MAX = 32
+assert 0 <= PREMEMOISED_RAT_MAP_MAX <= min(PREMEMOISED_INT_MAX, -PREMEMOISED_INT_MIN)
 
 PREMEMOISED_INT_CPP_FN = "Integer::getStaticMemoised"
 PREMEMOISED_RAT_CPP_ARRAY = "staticMemoisedRationals"
@@ -53,9 +52,10 @@ def generate_rationals(registry: NodeRegistry) -> None:
 
     end = PREMEMOISED_RAT_MAP_MAX + 1
     reduced = {
-        reduced_rational(num, den)
+        r
         for num in range(1, end)
-        for den in range(1, end)
+        for den in range(2, end)
+        if (r := reduced_rational(num, den)).den > 1
     }
 
     pos_list = sorted(reduced)
@@ -84,10 +84,10 @@ def generate_rationals(registry: NodeRegistry) -> None:
         for den in reversed(range(0, end)):
             if num == 0 and den == 0:
                 break
-            map_lines.append(f"    /* -{abs(num)}/{den} */ {lookup_expr(num, den)}, \\\n")
+            map_lines.append(f"    /* -{abs(num)}/{den} */ {lookup_expr(num, den)},\n")
     for num in range(0, end):
         for den in range(0, end):
-            map_lines.append(f"    /* {num}/{den} */ {lookup_expr(num, den)}, \\\n")
+            map_lines.append(f"    /* {num}/{den} */ {lookup_expr(num, den)},\n")
     map_lines.append('\n')
 
     write_if_changed(

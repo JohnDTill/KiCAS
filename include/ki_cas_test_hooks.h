@@ -13,9 +13,11 @@ namespace KiCAS2 {
 #define NOEXCEPT_IN_RELEASE noexcept
 #endif
 
+#ifdef TEST_BUILD
 /// Same as REQUIRE, but only count on failure
 #define REQUIRE_NO_COUNT(x) \
     { const bool ok = x; if(!ok) REQUIRE(ok); }
+#endif
 
 }
 

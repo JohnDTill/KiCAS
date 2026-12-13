@@ -20,16 +20,12 @@ void fmpz_10_pow_ui(fmpz_t f, ulong rhs) {
     if(rhs <= std::numeric_limits<uint64_t>::digits10) [[likely]] {
         const uint64_t val = powers_of_ten[rhs];
         if constexpr (sizeof(uint64_t) == sizeof(mp_limb_t)){
-            fmpz_init_set_ui(f, val);
+            fmpz_set_ui(f, val);
         }else{
-            fmpz_init(f);
             fmpz_set_uiui(f, static_cast<mp_limb_t>(val >> 32), static_cast<mp_limb_t>(val));
         }
     }else{
-        fmpz_init(f);
-        _fmpz_promote(f);
-        assert(rhs <= std::numeric_limits<mp_limb_t>::max());
-        mpz_ui_pow_ui(COEFF_TO_PTR(*f), 10, rhs);
+        fmpz_pow_ui(f, FMPZ_TEN, rhs);
     }
 }
 
@@ -148,7 +144,6 @@ void write_big_int_term(std::string& str, const mpz_t val) {
         str[str.size()-2] = '-';
         big_int._mp_size = -big_int._mp_size;
         write_big_int(str, &big_int);
-        big_int._mp_size = -big_int._mp_size;
     }else{
         write_big_int(str, &big_int);
     }
@@ -204,6 +199,8 @@ template<bool typeset_fraction> void write_big_rational(std::string& str, const 
         appendFormatted(str, max_digits, [&](char* dst) { mpq_get_str(dst, base, val); });
     }
 }
+template void write_big_rational<false>(std::string& str, const mpq_t val);
+template void write_big_rational<true>(std::string& str, const mpq_t val);
 
 template<bool typeset_fraction> void write_big_rational(std::string& str, const fmpq_t val) {
     const fmpz* num = fmpq_numref(val);
@@ -296,11 +293,15 @@ fmpq fmpq_from_decimal_str(std::string_view str, size_t decimal_index) {
     if(ckd_strdecimal2rat(&result, str, decimal_index) == false)
         return conv(result);
 
-    fmpz lead = fmpz_from_strview(str.substr(0, decimal_index));
+    fmpz lead = (decimal_index > 0) ? fmpz_from_strview(str.substr(0, decimal_index)) : 0;
 
-    fmpz num = fmpz_from_strview(str.substr(decimal_index+1));
+    std::string_view frac = str.substr(decimal_index + 1);
+    while(!frac.empty() && frac.back() == '0') frac.remove_suffix(1);
+    if(frac.empty()) return {lead, *FMPZ_ONE};
+
+    fmpz num = fmpz_from_strview(frac);
     fmpz den = 0;
-    fmpz_10_pow_ui(&den, str.size()-(decimal_index+1));
+    fmpz_10_pow_ui(&den, frac.size());
     fmpq_t tail {{num, den}};
     fmpq_canonicalise(tail);
 
@@ -321,6 +322,7 @@ fmpq fmpq_from_scientific_str(std::string_view str) {
     assert(e_index != std::string::npos);
 
     fmpq lhs = fmpq_from_decimal_str(str.substr(0, e_index));
+    if(fmpq_is_zero(&lhs)) [[unlikely]] return lhs;
 
     size_t exp_start = e_index + 1;
 
@@ -352,6 +354,7 @@ fmpz fmpz_from_scientific_str(std::string_view str) {
     assert(e_index != std::string::npos);
 
     fmpz lhs = fmpz_from_strview(str.substr(0, e_index));
+    if(lhs == 0) [[unlikely]] return 0;
 
     size_t exp_start = e_index + 1;
 
@@ -368,7 +371,11 @@ fmpz fmpz_from_scientific_str(std::string_view str) {
         fmpz_clear(&exp);
         fmpz_mul(&lhs, &lhs, &tenPower);
         fmpz_clear(&tenPower);
+
+        // EVENTUALLY: this branch should return an error code
     }else if(exp > std::numeric_limits<size_t>::digits10){
+        // EVENTUALLY: return an error code for excessive values
+
         fmpz tenPower = 0;
         assert(fmpz_sgn(&exp) == 1);
         fmpz_10_pow_ui(&tenPower, exp);
