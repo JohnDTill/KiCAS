@@ -33,6 +33,12 @@ def _format_cases(type_names: list[str]) -> str:
 
 def _filter_by_arity(node_types, arity: str):
     nodes = [n for n in node_types if n.arity == arity]
+    if arity in ("Binary", "N-ary"):
+        for n in nodes:
+            if n.commutative not in ('Y', 'N'):
+                raise ValueError(
+                    f"Invalid commutative value '{n.commutative}' for {arity} node '{n.name}'; expected 'Y' or 'N'"
+                )
     all_types = [f"Type{n.name}" for n in nodes]
     comm = [f"Type{n.name}" for n in nodes if n.commutative == 'Y']
     noncomm = [f"Type{n.name}" for n in nodes if n.commutative == 'N']

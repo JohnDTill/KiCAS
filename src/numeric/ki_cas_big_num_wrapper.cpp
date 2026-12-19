@@ -37,6 +37,7 @@ void fmpz_10_pow_fmpz(fmpz_t f, const fmpz_t rhs) {
 }
 
 void mpz_init_set_strview(mpz_t f, std::string_view str) {
+    assert(!str.empty());
     #ifndef NDEBUG
     for(const char ch : str) assert(ch >= '0' && ch <= '9');
     #endif
@@ -68,6 +69,7 @@ static constexpr size_t base10Digits(size_t number) noexcept {
 static constexpr size_t COEFF_MAX_DIGITS = base10Digits(COEFF_MAX);
 
 fmpz fmpz_from_strview(std::string_view str) {
+    assert(!str.empty());
     #ifndef NDEBUG
     for(const char ch : str) assert(ch >= '0' && ch <= '9');
     #endif
@@ -361,8 +363,7 @@ fmpz fmpz_from_scientific_str(std::string_view str) {
 
     size_t exp_start = e_index + 1;
 
-    const bool hasNegativePrefix = (str[exp_start] == '-');
-    assert(!hasNegativePrefix);
+    assert(str[exp_start] != '-');
     const bool hasPositivePrefix = (str[exp_start] == '+');
     exp_start += hasPositivePrefix;
     const std::string_view exp_digits = str.substr(exp_start);

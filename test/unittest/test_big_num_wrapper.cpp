@@ -137,13 +137,19 @@ TEST_CASE( "fmpq_abs_inplace" ) {
     fmpq_t val;
     fmpz_init_set_si(fmpq_numref(val), -1);
     fmpz_init_set_ui(fmpq_denref(val), 4);
-    REQUIRE(std::string(fmpq_get_str(NULL, 10, val)) == "-1/4");
-    fmpq_abs_inplace(val);
-    REQUIRE(std::string(fmpq_get_str(NULL, 10, val)) == "1/4");
+    char* s = fmpq_get_str(NULL, 10, val);
+    REQUIRE(std::string(s) == "-1/4");
+    flint_free(s);
 
-    fmpz_init_set_si(fmpq_numref(val), COEFF_MIN);
+    fmpq_abs_inplace(val);
+    s = fmpq_get_str(NULL, 10, val);
+    REQUIRE(std::string(s) == "1/4");
+    flint_free(s);
+
+    fmpz_set_si(fmpq_numref(val), COEFF_MIN);
     fmpq_abs_inplace(val);
     REQUIRE(fmpz_get_ui(fmpq_numref(val)) == COEFF_MAX);
+    fmpq_clear(val);
 
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }

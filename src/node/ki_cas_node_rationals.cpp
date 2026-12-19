@@ -75,7 +75,7 @@ template const Metadata& Rational::memoiseRationalDynamic<false,true>(NativeRati
 template const Metadata& Rational::memoiseRationalDynamic<true,false>(NativeRational val, NodePool& pool);
 template const Metadata& Rational::memoiseRationalDynamic<false,false>(NativeRational val, NodePool& pool);
 
-static constexpr size_t mp_limbs_in_u64 = sizeof(uint64_t) / sizeof(mp_limb_t);
+static constexpr int mp_limbs_in_u64 = static_cast<int>(sizeof(uint64_t) / sizeof(mp_limb_t));
 
 template<bool make_copy>
 const Metadata& Rational::memoiseRat(const __mpq_struct& val, NodePool& pool) {

@@ -122,6 +122,7 @@ uint64_t knownfit_str2int(std::string_view str) noexcept {
 
 uint64_t knownfit_str2int_ignore(std::string_view str, size_t ignored_index) noexcept {
     assert(str.size() >= 2);
+    assert(ignored_index < str.size());
     #ifndef NDEBUG
     for(size_t i = 0; i < str.size(); i++) assert((str[i] >= '0' && str[i] <= '9') || (i == ignored_index));
     #endif
