@@ -7,6 +7,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+#include <intrin.h>
+#endif
+
 namespace KiCAS2 {
 
 namespace Node {
@@ -21,10 +25,25 @@ inline constexpr size_t hashU64(uint64_t x) noexcept {
     return static_cast<size_t>(x);
 }
 
+/// Fast non-linear (wyhash-style 128-bit folded multiply) pointer mixer.
+/// Destroys fixed-stride linear correlations under commutative addition in single-multiply latency.
 inline size_t hashPtr(const void* p) noexcept {
-    uint64_t x = reinterpret_cast<uintptr_t>(p);
-    x = (x ^ (x >> 32)) * 0x9e3779b97f4a7c15ULL;
-    return static_cast<size_t>(x ^ (x >> 32));
+    const uint64_t x = reinterpret_cast<uintptr_t>(p);
+#if defined(__SIZEOF_INT128__)
+    const __uint128_t prod = static_cast<__uint128_t>(x ^ 0x9e3779b97f4a7c15ULL)
+                           * static_cast<__uint128_t>((x >> 3) ^ 0xbf58476d1ce4e5b9ULL);
+    return static_cast<size_t>(static_cast<uint64_t>(prod) ^ static_cast<uint64_t>(prod >> 64));
+#elif defined(_MSC_VER) && defined(_M_X64)
+    uint64_t hi;
+    const uint64_t lo = _umul128(x ^ 0x9e3779b97f4a7c15ULL, (x >> 3) ^ 0xbf58476d1ce4e5b9ULL, &hi);
+    return static_cast<size_t>(lo ^ hi);
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+    const uint64_t a = x ^ 0x9e3779b97f4a7c15ULL;
+    const uint64_t b = (x >> 3) ^ 0xbf58476d1ce4e5b9ULL;
+    return static_cast<size_t>((a * b) ^ __umulh(a, b));
+#else
+    return hashU64(x);
+#endif
 }
 
 /// Append-only open-addressed hash set for canonical node pointers.
