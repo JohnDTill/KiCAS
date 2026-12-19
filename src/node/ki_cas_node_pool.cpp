@@ -1,5 +1,8 @@
 #include "ki_cas_node_pool.h"
 
+#include <algorithm>
+#include <limits>
+
 #ifndef NDEBUG
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_rationals.h"
@@ -11,6 +14,31 @@
 namespace KiCAS2 {
 
 namespace Node {
+
+void* MonotonicArena::allocateSlow(size_t bytes, size_t alignment) {
+    constexpr size_t kBlockAlign = alignof(std::max_align_t);
+    const size_t alloc_align = std::max(alignment, kBlockAlign);
+    const size_t header_size = (sizeof(Block) + alloc_align - 1) & ~(alloc_align - 1);
+
+    size_t payload_cap = std::max(bytes, next_block_size);
+    payload_cap = (payload_cap + kBlockAlign - 1) & ~(kBlockAlign - 1);
+    const size_t total_bytes = header_size + payload_cap;
+
+    void* raw = ::operator new(total_bytes, std::align_val_t{alloc_align});
+    auto* block = static_cast<Block*>(raw);
+    block->prev = head;
+    block->alloc_align = alloc_align;
+    head = block;
+
+    if(next_block_size <= (std::numeric_limits<size_t>::max() / 2))
+        next_block_size *= 2;
+
+    const uintptr_t base = reinterpret_cast<uintptr_t>(raw);
+    const uintptr_t start = base + header_size;
+    cur = start + bytes;
+    end = base + total_bytes;
+    return reinterpret_cast<void*>(start);
+}
 
 NodePool::NodePool(size_t initial_buffer_size) NOEXCEPT_IN_RELEASE
     : mem(initial_buffer_size), nary_manager(scratch_space, num_nodes) {
