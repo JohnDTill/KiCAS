@@ -1,7 +1,16 @@
-if grep --exclude=to-do_check.sh \
-        --exclude-dir=.git \
-        --exclude-dir=external \
-        -rnw ${GITHUB_WORKSPACE} -i -e "TODO"; then
+#!/usr/bin/env bash
+set -uo pipefail
+
+grep --exclude=to-do_check.sh \
+     --exclude-dir=.git \
+     --exclude-dir=external \
+     -rnw "${GITHUB_WORKSPACE:-.}" -i -e "TODO"
+status=$?
+
+if [ "$status" -eq 0 ]; then
     printf "\nPlease clean up unfinished \"TODO\" tasks before merging to main.\n"
     exit 1
+elif [ "$status" -ge 2 ]; then
+    printf "\ngrep failed with exit code %d.\n" "$status" >&2
+    exit "$status"
 fi

@@ -60,46 +60,10 @@ set(SRC_FILES
     ${INC}/ki_cas_typesetting_flags.h
 )
 
-set(CODEGEN_PREFIX "${SRC}/generated/ki_cas_constexpr_memoised_node_codegen_")
-set(CODEGEN_OUTPUTS
-    "${CODEGEN_PREFIX}binary_cases.inc"
-    "${CODEGEN_PREFIX}binary_cases_commutative.inc"
-    "${CODEGEN_PREFIX}binary_cases_noncommutative.inc"
-    "${CODEGEN_PREFIX}binary_instantiations.inc"
-    "${CODEGEN_PREFIX}binary_types.inc"
-    "${CODEGEN_PREFIX}cnt_static_memoised.inc"
-    "${CODEGEN_PREFIX}constants_decl.inc"
-    "${CODEGEN_PREFIX}constants_types.inc"
-    "${CODEGEN_PREFIX}int_max.inc"
-    "${CODEGEN_PREFIX}int_min.inc"
-    "${CODEGEN_PREFIX}integer_data.inc"
-    "${CODEGEN_PREFIX}nary_cases.inc"
-    "${CODEGEN_PREFIX}nary_cases_commutative.inc"
-    "${CODEGEN_PREFIX}nary_cases_noncommutative.inc"
-    "${CODEGEN_PREFIX}nary_instantiations.inc"
-    "${CODEGEN_PREFIX}nary_types.inc"
-    "${CODEGEN_PREFIX}rational_count.inc"
-    "${CODEGEN_PREFIX}rational_data.inc"
-    "${CODEGEN_PREFIX}rational_map.inc"
-    "${CODEGEN_PREFIX}rational_max_term.inc"
-    "${CODEGEN_PREFIX}static_memoised_nodes.inc"
-    "${CODEGEN_PREFIX}unary_cases.inc"
-    "${CODEGEN_PREFIX}unary_instantiations.inc"
-    "${CODEGEN_PREFIX}unary_types.inc"
-)
-
-add_custom_command(
-    OUTPUT ${CODEGEN_OUTPUTS}
+add_custom_target(ki_cas_numeric_lib_codegen
     COMMAND ${Python3_EXECUTABLE} ${META}/generate_constexpr_memoised_nodes.py
-    DEPENDS
-        ${META}/generate_constexpr_memoised_nodes.py
-        ${META}/codegen_task.py
-        ${META}/gen_numbers.py
-        ${META}/gen_operators.py
-        ${META}/node_types.csv
     COMMENT "Performing codegen"
 )
-add_custom_target(ki_cas_numeric_lib_codegen DEPENDS ${CODEGEN_OUTPUTS})
 
 add_library(ki_cas_numeric_lib STATIC ${SRC_FILES})
 add_dependencies(ki_cas_numeric_lib ki_cas_numeric_lib_codegen)
@@ -139,9 +103,16 @@ target_include_directories(ki_cas_numeric_lib
     PRIVATE
         ${SRC}/symbolic
 )
-if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
-    target_include_directories(ki_cas_numeric_lib PUBLIC "${FLINT_ROOT}/include")
+set(_FLINT_INCLUDE_HINTS ${gmp_INCLUDE_DIRS})
+if(DEFINED FLINT_ROOT)
+    list(PREPEND _FLINT_INCLUDE_HINTS "${FLINT_ROOT}/include")
 endif()
+find_path(FLINT_INCLUDE_DIR
+    NAMES flint/fmpq.h
+    HINTS ${_FLINT_INCLUDE_HINTS}
+    REQUIRED
+)
+target_include_directories(ki_cas_numeric_lib PUBLIC "${FLINT_INCLUDE_DIR}")
 
 # Testing & benchmark setup
 if(PROJECT_IS_TOP_LEVEL)

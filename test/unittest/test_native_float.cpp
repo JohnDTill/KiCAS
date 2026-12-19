@@ -4,7 +4,6 @@
 
 using namespace KiCAS2;
 
-#if defined(__clang__) || !defined(__GNUC__) || __GNUC__ > 8
 TEST_CASE( "write_float" ){
     std::string out;
 
@@ -28,7 +27,6 @@ TEST_CASE( "write_float" ){
         REQUIRE(out == "2.998e+08");
     }
 }
-#endif
 
 TEST_CASE( "strdecimal2floatingpoint" ){
     REQUIRE( std::abs(strdecimal2floatingpoint("4.2").value() - 4.2) < 1e-9 );

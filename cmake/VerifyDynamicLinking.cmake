@@ -26,6 +26,7 @@ function(verify_dynamic_libraries)
                 find_library(_found_lib NAMES ${lib_name} lib${lib_name})
             endif()
             set(_resolved_lib "${_found_lib}")
+            unset(_found_lib CACHE)
         endif()
 
         if(NOT _resolved_lib)

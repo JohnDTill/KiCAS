@@ -122,6 +122,7 @@ uint64_t knownfit_str2int(std::string_view str) noexcept {
 
 uint64_t knownfit_str2int_ignore(std::string_view str, size_t ignored_index) noexcept {
     assert(str.size() >= 2);
+    assert(ignored_index < str.size());
     #ifndef NDEBUG
     for(size_t i = 0; i < str.size(); i++) assert((str[i] >= '0' && str[i] <= '9') || (i == ignored_index));
     #endif
@@ -171,7 +172,7 @@ int32_t knownfit_str2int_signed(std::string_view str) noexcept {
         const int32_t digit = (*iter - '0');
         #ifndef NDEBUG
         checked = checked * 10 + digit;
-        assert(leadingNegative ? (-checked >= INT32_MIN) : (checked <= INT32_MAX));
+        assert(checked+1 <= INT32_MAX);
         #endif
         ans = ans * 10 + digit;
     }

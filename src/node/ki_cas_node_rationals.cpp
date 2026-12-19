@@ -3,7 +3,6 @@
 #include "ki_cas_big_num_wrapper.h"
 #include "ki_cas_node_pool.h"
 
-#include <bit>
 #include <numeric>
 
 namespace KiCAS2 {
@@ -31,8 +30,8 @@ const BigRationalNode& Rational::createRat(const __mpq_struct& val, NodePool& po
 
     __mpq_struct stored;
     if constexpr (make_copy){
-        mpq_init(&stored);
-        mpq_set(&stored, &val);
+        mpz_init_set(&stored._mp_num, &val._mp_num);
+        mpz_init_set(&stored._mp_den, &val._mp_den);
     }else{
         stored = val;
     }
@@ -76,7 +75,7 @@ template const Metadata& Rational::memoiseRationalDynamic<false,true>(NativeRati
 template const Metadata& Rational::memoiseRationalDynamic<true,false>(NativeRational val, NodePool& pool);
 template const Metadata& Rational::memoiseRationalDynamic<false,false>(NativeRational val, NodePool& pool);
 
-static constexpr size_t mp_limbs_in_u64 = sizeof(uint64_t) / sizeof(mp_limb_t);
+static constexpr int mp_limbs_in_u64 = static_cast<int>(sizeof(uint64_t) / sizeof(mp_limb_t));
 
 template<bool make_copy>
 const Metadata& Rational::memoiseRat(const __mpq_struct& val, NodePool& pool) {
@@ -109,8 +108,8 @@ const Metadata& Rational::memoiseRat(const __mpq_struct& val, NodePool& pool) {
     __mpq_struct owned;
     if constexpr (make_copy){
         // Copy the data now so canonicalisation does not mutate caller data, all paths have ownership hereafter
-        owned = {{0}};
-        mpq_set(&owned, &val);
+        mpz_init_set(&owned._mp_num, &val._mp_num);
+        mpz_init_set(&owned._mp_den, &val._mp_den);
     }else{
         owned = val;
     }
@@ -131,26 +130,31 @@ const Metadata& Rational::memoiseRat(const __mpq_struct& val, NodePool& pool) {
            : memoiseRational<false, true>(nat, pool);
     }
 
-    if(owned._mp_den._mp_size == 1 && owned._mp_den._mp_d[0] == 1){
-        mpz_clear(&owned._mp_den);
-        return Integer::memoiseIntWithOwnership(owned._mp_num, pool);
-    }
-
     return memoiseRatNoReduce<false>(owned, pool);
 }
 template const Metadata& Rational::memoiseRat<true>(const __mpq_struct& val, NodePool& pool);
 template const Metadata& Rational::memoiseRat<false>(const __mpq_struct& val, NodePool& pool);
 
+#ifndef NDEBUG
+static void assertBigRatCanonical(const __mpq_struct& val) {
+    mpz_t gcd;
+    mpz_init(gcd);
+    mpz_gcd(gcd, mpq_numref(&val), mpq_denref(&val));
+    const bool is_coprime = (mpz_cmp_ui(gcd, 1) == 0);
+    mpz_clear(gcd);
+    ASSERT(is_coprime);
+    ASSERT(mpz_sgn(mpq_denref(&val)) > 0);
+    ASSERT(std::abs(val._mp_num._mp_size) > mp_limbs_in_u64 ||
+           std::abs(val._mp_den._mp_size) > mp_limbs_in_u64);
+    ASSERT(val._mp_den._mp_size != 1 || val._mp_den._mp_d[0] != 1);
+}
+#endif
+
 template<bool make_copy>
 const BigRationalNode& Rational::memoiseRatNoReduce(const __mpq_struct& val, NodePool& pool) {
     #ifndef NDEBUG
-    fmpz num = PTR_TO_COEFF(&val._mp_num);
-    fmpz den = PTR_TO_COEFF(&val._mp_den);
-    ASSERT(_fmpq_is_canonical(&num, &den));
+    assertBigRatCanonical(val);
     #endif
-    ASSERT(std::abs(val._mp_num._mp_size) > mp_limbs_in_u64 ||
-           std::abs(val._mp_den._mp_size) > mp_limbs_in_u64);
-    ASSERT(std::abs(val._mp_den._mp_size) != 1 || val._mp_den._mp_d[0] != 1);
 
     const auto [node, inserted] = pool.rational_manager.memoised_big.tryEmplace(
         &val, [&]() -> const BigRationalNode& { return createRat<make_copy>(val, pool); });
@@ -193,13 +197,7 @@ const Metadata& Rational::memoiseRatNodeFromSamePoolWithOwnership(const BigRatio
     if constexpr (!is_val_reduced) return memoiseRatNodeWithCopy(node, pool);
 
     #ifndef NDEBUG
-    fmpz num = PTR_TO_COEFF(mpq_numref(&node.payload));
-    fmpz den = PTR_TO_COEFF(mpq_denref(&node.payload));
-    ASSERT(_fmpq_is_canonical(&num, &den));
-    ASSERT(std::abs(node.payload._mp_num._mp_size) > mp_limbs_in_u64 ||
-           std::abs(node.payload._mp_den._mp_size) > mp_limbs_in_u64);
-    ASSERT(std::abs(node.payload._mp_den._mp_size) != 1 ||
-           node.payload._mp_den._mp_d[0] != 1);
+    assertBigRatCanonical(node.payload);
     #endif
 
     return pool.rational_manager.memoised_big.emplace(node);

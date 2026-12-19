@@ -86,10 +86,16 @@ jobs:
             sudo apt-get install -y autoconf autoconf-archive automake libtool
           fi
 
+      # EVENTUALLY: Remove this override once upstream FLINT 3.x / vcpkg supports MSVC ARM64
+      - name: Apply ARM64 Windows FLINT override
+        if: matrix.triplet == 'arm64-windows-dynamic'
+        shell: bash
+        run: python -c "import json; p='vcpkg.json'; d=json.load(open(p)); d['overrides']=[{'name':'flint','version':'2.9.0','port-version':1}]; json.dump(d,open(p,'w'),indent=2)"
+
       - name: Install vcpkg
         uses: lukka/run-vcpkg@v11
         with:
-          vcpkgJsonGlob: '${GITHUB_WORKSPACE}/vcpkg.json'
+          vcpkgJsonGlob: 'vcpkg.json'
         env:
           VCPKG_DEFAULT_TRIPLET: ${{ matrix.triplet }}
           VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.arch == 'x86' && 'x64-windows-dynamic' || matrix.triplet }}
@@ -119,10 +125,6 @@ jobs:
 
             CMAKE_FLAGS+=("-D" "CONFIRM_32BIT=ON")
           fi
-          # EVENTUALLY: Remove this override once upstream FLINT 3.x / vcpkg supports MSVC ARM64
-          if [ "${{ matrix.triplet }}" = "arm64-windows-dynamic" ]; then
-            python -c "import json; p='vcpkg.json'; d=json.load(open(p)); d['overrides']=[{'name':'flint','version':'2.9.0','port-version':1}]; json.dump(d,open(p,'w'),indent=2)"
-          fi
 
           VCPKG_ROOT_POSIX=$(wslpath "${VCPKG_ROOT}" 2>/dev/null || echo "${VCPKG_ROOT}")
           cmake -D CMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT_POSIX/scripts/buildsystems/vcpkg.cmake \
@@ -132,7 +134,7 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cmake --build build_test --target ${{ inputs.target }} --config ${{ inputs.build_config }}
+        run: cmake --build build_test --target ${{ inputs.target }} --config ${{ inputs.build_config }} --parallel
 
       - name: Run
         shell: bash

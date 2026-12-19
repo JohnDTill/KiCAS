@@ -15,9 +15,13 @@ struct NaryNode {
     size_t nargs;
     const Metadata* args[];
 
+private:
+    friend class Nary;
+
     /// Must be created in memory where the args space is owned.
     NaryNode(uint32_t node_index, Type type, std::span<const Metadata* const> kids) NOEXCEPT_IN_RELEASE;
 
+public:
     /// Cannot create NaryNode on stack given trailing memory ownership
     NaryNode(const NaryNode&) = delete;
 

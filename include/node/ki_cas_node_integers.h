@@ -6,7 +6,6 @@
 
 #include <array>
 #include <cinttypes>
-#include <cstring>
 #include <gmp.h>
 
 namespace KiCAS2 {

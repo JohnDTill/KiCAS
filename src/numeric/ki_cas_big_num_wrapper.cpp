@@ -14,6 +14,9 @@
 #include <unordered_set>
 #endif
 
+/// Number of digits possible in a 128 bit number
+#define WIDE_TYPE_DIGITS10 38
+
 namespace KiCAS2 {
 
 void fmpz_10_pow_ui(fmpz_t f, ulong rhs) {
@@ -34,6 +37,7 @@ void fmpz_10_pow_fmpz(fmpz_t f, const fmpz_t rhs) {
 }
 
 void mpz_init_set_strview(mpz_t f, std::string_view str) {
+    assert(!str.empty());
     #ifndef NDEBUG
     for(const char ch : str) assert(ch >= '0' && ch <= '9');
     #endif
@@ -41,7 +45,7 @@ void mpz_init_set_strview(mpz_t f, std::string_view str) {
     if(str.size() <= std::numeric_limits<uint64_t>::digits10) [[likely]] {
         mpz_init_set_u64(f, knownfit_str2int(str));
     #ifdef __SIZEOF_INT128__
-    }else if(str.size() <= std::numeric_limits<WideType>::digits10){
+    }else if(str.size() <= WIDE_TYPE_DIGITS10){
         static_assert(sizeof(mp_limb_t) == sizeof(uint64_t));
         const DoubleInt val = knownfit_str2wideint(str);
         mpz_init2(f, 128);
@@ -65,6 +69,7 @@ static constexpr size_t base10Digits(size_t number) noexcept {
 static constexpr size_t COEFF_MAX_DIGITS = base10Digits(COEFF_MAX);
 
 fmpz fmpz_from_strview(std::string_view str) {
+    assert(!str.empty());
     #ifndef NDEBUG
     for(const char ch : str) assert(ch >= '0' && ch <= '9');
     #endif
@@ -72,7 +77,7 @@ fmpz fmpz_from_strview(std::string_view str) {
     if(str.size() < COEFF_MAX_DIGITS) [[likely]] {
         return knownfit_str2int(str);
 #ifdef __SIZEOF_INT128__
-    }else if(str.size() <= std::numeric_limits<WideType>::digits10){
+    }else if(str.size() <= WIDE_TYPE_DIGITS10){
         const DoubleInt val = knownfit_str2wideint(str);
         fmpz f = 0;
         fmpz_set_uiui(&f, val.high, val.low);
@@ -358,8 +363,7 @@ fmpz fmpz_from_scientific_str(std::string_view str) {
 
     size_t exp_start = e_index + 1;
 
-    const bool hasNegativePrefix = (str[exp_start] == '-');
-    assert(!hasNegativePrefix);
+    assert(str[exp_start] != '-');
     const bool hasPositivePrefix = (str[exp_start] == '+');
     exp_start += hasPositivePrefix;
     const std::string_view exp_digits = str.substr(exp_start);
