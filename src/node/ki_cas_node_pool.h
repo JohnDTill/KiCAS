@@ -27,17 +27,26 @@ struct NodePool {
     // Must be declared before managers so it is destroyed last (after mpz_clear/mpq_clear on nodes in mem)
     MonotonicArena mem;
 
+    // General management
+    uint32_t num_nodes =
+        #include "ki_cas_constexpr_memoised_node_codegen_cnt_static_memoised.inc"
+    ;
+
+    // Scratch space
+private:
+    std::vector<NodeScratchSpace> scratch_space;
+    void growScratchSpaceToFit(){
+        if(scratch_space.size() < num_nodes) [[unlikely]]
+            scratch_space.resize(num_nodes);
+    }
+
+public:
     // Specific encapsulated management
     NodePoolIntManager int_manager;
     NodePoolRationalManager rational_manager;
     NodePoolUnaryManager unary_manager;
     NodePoolBinaryManager binary_manager;
     NodePoolNaryManager nary_manager;
-
-    // General management
-    uint32_t num_nodes =
-        #include "ki_cas_constexpr_memoised_node_codegen_cnt_static_memoised.inc"
-    ;
 
     explicit NodePool(size_t initial_buffer_size = 64 * 1024) NOEXCEPT_IN_RELEASE;
     NodePool(const NodePool&) = delete;
@@ -49,14 +58,6 @@ struct NodePool {
     bool containsNode(const Metadata& node) noexcept;
     private: std::vector<const Metadata*> index_to_node;
     #endif
-
-    // Scratch space
-private:
-    std::vector<NodeScratchSpace> scratch_space;
-    void growScratchSpaceToFit(){
-        if(scratch_space.size() < num_nodes) [[unlikely]]
-            scratch_space.resize(num_nodes);
-    }
 
 public:
     std::vector<NodeScratchSpace>& scratchSpace() {
