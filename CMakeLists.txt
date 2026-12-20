@@ -167,6 +167,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/benchmark/unit_benchmark/benchmark_node_binary.cpp
         test/benchmark/unit_benchmark/benchmark_node_nary.cpp
         test/benchmark/unit_benchmark/benchmark_printer.cpp
+        test/benchmark/unit_benchmark/benchmark_boolean_algebra.cpp
     )
     target_compile_definitions(Benchmarks PRIVATE TEST_BUILD)
     set_property(TARGET Benchmarks PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)

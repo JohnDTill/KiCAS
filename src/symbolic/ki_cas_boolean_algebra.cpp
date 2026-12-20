@@ -147,23 +147,21 @@ const Metadata& logicalImplies(const Metadata& lhs, const Metadata& rhs, NodePoo
     return logicalOr(logicalNot(lhs, pool), rhs, pool);
 }
 
-const Metadata& logicalAnd(NodeStack& stack, NodePool& pool) {
+const Metadata& logicalAnd(std::span<const Metadata* const> args, NodePool& pool) {
     const Metadata* acc = &TRUE;
-    for(const Metadata* node : stack.lastFrame()){
+    for(const Metadata* node : args){
         acc = &logicalAnd(*acc, *node, pool);
         if(acc == &FALSE) break;
     }
-    stack.popFrame();
     return *acc;
 }
 
-const Metadata& logicalOr(NodeStack& stack, NodePool& pool) {
+const Metadata& logicalOr(std::span<const Metadata* const> args, NodePool& pool) {
     const Metadata* acc = &FALSE;
-    for(const Metadata* node : stack.lastFrame()){
+    for(const Metadata* node : args){
         acc = &logicalOr(*acc, *node, pool);
         if(acc == &TRUE) break;
     }
-    stack.popFrame();
     return *acc;
 }
 

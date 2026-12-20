@@ -15,15 +15,15 @@ using namespace KiCAS2::Node;
 namespace {
 
 const Metadata& andAll(NodeStack& stack, NodePool& pool, std::initializer_list<const Metadata*> args) {
-    stack.createFrame();
-    for(const Metadata* a : args) stack.data.push_back(a);
-    return logicalAnd(stack, pool);
+    auto frame = stack.frame();
+    for(const Metadata* a : args) frame.push(*a);
+    return logicalAnd(frame, pool);
 }
 
 const Metadata& orAll(NodeStack& stack, NodePool& pool, std::initializer_list<const Metadata*> args) {
-    stack.createFrame();
-    for(const Metadata* a : args) stack.data.push_back(a);
-    return logicalOr(stack, pool);
+    auto frame = stack.frame();
+    for(const Metadata* a : args) frame.push(*a);
+    return logicalOr(frame, pool);
 }
 
 std::string toString(const Metadata& node) {

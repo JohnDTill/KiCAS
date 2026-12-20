@@ -13,66 +13,71 @@ namespace Node {
 
 struct Metadata;
 
+/// Reusable contiguous buffer for passing and mutating n-ary operator argument lists
+/// without per-call heap allocations.
 struct NodeStack {
     std::vector<const Metadata*> data;
-    std::vector<size_t> frames;
 
-    void createFrame() {
-        frames.push_back(data.size());
-    }
+    /// RAII frame guard representing a contiguous slice at the top of a NodeStack.
+    /// Automatically restores the stack size on scope exit (eliminating manual pops
+    /// and a separate frame-offset vector).
+    class Frame {
+        NodeStack& stack;
+        size_t start;
 
-    void popFrame() NOEXCEPT_IN_RELEASE {
-        ASSERT(!frames.empty());
-        data.resize(frames.back());
-        frames.pop_back();
-    }
+    public:
+        explicit Frame(NodeStack& stack) noexcept
+            : stack(stack), start(stack.data.size()) {}
 
-    std::span<const Metadata* const> lastFrame() const NOEXCEPT_IN_RELEASE {
-        ASSERT(!frames.empty());
-        return std::span<const Metadata* const>(data.data() + frames.back(), data.size() - frames.back());
-    }
-
-    void removeFromLastFrame(const Metadata& val) NOEXCEPT_IN_RELEASE {
-        ASSERT(!frames.empty());
-
-        size_t num_removed = 0;
-        const size_t frame_end = data.size();
-        for(size_t i = frames.back(); i < frame_end; i++){
-            if(data[i] == &val){
-                num_removed++;
-            }else if(num_removed != 0){
-                data[i-num_removed] = data[i];
-            }
+        ~Frame() noexcept {
+            ASSERT(stack.data.size() >= start);
+            stack.data.resize(start);
         }
 
-        data.resize(frame_end - num_removed);
-    }
+        Frame(const Frame&) = delete;
+        Frame& operator=(const Frame&) = delete;
 
-    // void Ctx::flatten(Op op, StackIndex frame_start) alloc_except {
-    //     for(StackIndex i = frameEndIndex(); i-->frame_start;){
-    //         NodeIndex child = stack[i];
-    //         if(getOp(child) != op) continue;
-    //         const auto child_args_begin = store.cbegin() + child + naryFirstChildOffset;
-    //         const auto child_args_end = child_args_begin + getNumChildren(child);
-    //         stack.erase(stack.begin() + i);
-    //         stack.insert(stack.begin() + i, child_args_begin, child_args_end);
-    //     }
-    // }
+        void push(const Metadata& node) {
+            stack.data.push_back(&node);
+        }
 
-    // void Ctx::flattenCommutative(Op op, StackIndex frame_start) alloc_except {
-    //     assert(isCommutative(op));
-    //     assert(frame_start <= stack.size());
+        void push(std::span<const Metadata* const> nodes) {
+            stack.data.insert(stack.data.end(), nodes.begin(), nodes.end());
+        }
 
-    //     for(StackIndex i = frameEndIndex(); i-->frame_start;){
-    //         NodeIndex child = stack[i];
-    //         if(getOp(child) != op) continue;
-    //         const auto child_args_begin = store.cbegin() + child + naryFirstChildOffset;
-    //         const auto child_args_end = child_args_begin + getNumChildren(child);
-    //         assert(getNumChildren(child) > 0);
-    //         stack[i] = *child_args_begin;  // Replace the flattened node with the first child
-    //         stack.insert(stack.end(), child_args_begin+1, child_args_end);  // Append subsequent children
-    //     }
-    // }
+        size_t size() const noexcept {
+            return stack.data.size() - start;
+        }
+
+        bool empty() const noexcept {
+            return stack.data.size() == start;
+        }
+
+        std::span<const Metadata*> span() noexcept {
+            return {stack.data.data() + start, stack.data.size() - start};
+        }
+
+        std::span<const Metadata* const> span() const noexcept {
+            return {stack.data.data() + start, stack.data.size() - start};
+        }
+
+        void shrinkTo(size_t new_size) NOEXCEPT_IN_RELEASE {
+            ASSERT(start + new_size <= stack.data.size());
+            stack.data.resize(start + new_size);
+        }
+
+        void remove(const Metadata& val) noexcept {
+            size_t write = start;
+            const size_t end = stack.data.size();
+            for(size_t read = start; read < end; ++read){
+                if(stack.data[read] != &val)
+                    stack.data[write++] = stack.data[read];
+            }
+            stack.data.resize(write);
+        }
+    };
+
+    Frame frame() noexcept { return Frame(*this); }
 };
 
 }  // namespace Node

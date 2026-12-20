@@ -85,7 +85,7 @@ public:
     }
 
     void clear() noexcept {
-        entries.clear();
+        std::fill(entries.begin(), entries.end(), Entry{});
     }
 };
 

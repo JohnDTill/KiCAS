@@ -4,6 +4,8 @@
 #include "ki_cas_node_stack.h"
 #include "ki_cas_node_template.h"
 
+#include <span>
+
 namespace KiCAS2 {
 
 namespace Node {
@@ -19,9 +21,17 @@ const Metadata& logicalOr(const Metadata& lhs, const Metadata& rhs, NodePool& po
 const Metadata& logicalXor(const Metadata& lhs, const Metadata& rhs, NodePool& pool);
 const Metadata& logicalImplies(const Metadata& lhs, const Metadata& rhs, NodePool& pool);
 
-/// N-ary folds consuming the top frame of `stack`.
-const Metadata& logicalAnd(NodeStack& stack, NodePool& pool);
-const Metadata& logicalOr(NodeStack& stack, NodePool& pool);
+/// N-ary folds over a span or RAII NodeStack::Frame.
+const Metadata& logicalAnd(std::span<const Metadata* const> args, NodePool& pool);
+const Metadata& logicalOr(std::span<const Metadata* const> args, NodePool& pool);
+
+inline const Metadata& logicalAnd(const NodeStack::Frame& frame, NodePool& pool) {
+    return logicalAnd(frame.span(), pool);
+}
+
+inline const Metadata& logicalOr(const NodeStack::Frame& frame, NodePool& pool) {
+    return logicalOr(frame.span(), pool);
+}
 
 /// Cofactor / restrict `expr` by substituting `var = value` (true or false).
 const Metadata& logicalRestrict(const Metadata& expr, const Metadata& var, bool value, NodePool& pool);
