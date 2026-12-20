@@ -3,13 +3,11 @@ False,Constant,
 True,Constant,
 Pi,Constant,
 E,Constant,
-LogicalNot,Unary,
 MatrixTranspose,Unary,
+MatrixPsuedoInverse,Unary,
 ScalarPower,Binary,N
 MatrixPower,Binary,N
 ScalarAdd,N-ary,Y
 ScalarMul,N-ary,Y
 MatrixAdd,N-ary,Y
 MatrixMul,N-ary,N
-LogicalAnd,N-ary,Y
-LogicalOr,N-ary,Y

@@ -7,13 +7,14 @@
 #include "ki_cas_node_integers.h"
 
 using namespace KiCAS2::Node;
+static constexpr auto TEST_OP = TypeMatrixTranspose;
 
 TEST_CASE("Unary") {
     BENCHMARK_ADVANCED( "Unary - Create" )(Catch::Benchmark::Chronometer meter) {
         NodePool pool;
         meter.measure([&](){
             for(size_t i = 0; i <= 100; i++)
-                Unary::createUnary<TypeLogicalNot>(FALSE, pool);
+                Unary::createUnary<TEST_OP>(FALSE, pool);
         });
     };
 
@@ -21,7 +22,7 @@ TEST_CASE("Unary") {
         NodePool pool;
         meter.measure([&](){
             for(size_t i = 0; i <= 100; i++)
-                Unary::memoiseUnary<TypeLogicalNot>(Integer::getStaticMemoisedPositive(i), pool);
+                Unary::memoiseUnary<TEST_OP>(Integer::getStaticMemoisedPositive(i), pool);
             pool.unary_manager.memoised.clear();
         });
     };
@@ -29,11 +30,11 @@ TEST_CASE("Unary") {
     BENCHMARK_ADVANCED( "Unary - Memoise - existing" )(Catch::Benchmark::Chronometer meter) {
         NodePool pool;
         for(size_t i = 0; i <= 100; i++)
-            Unary::memoiseUnary<TypeLogicalNot>(Integer::getStaticMemoisedPositive(i), pool);
+            Unary::memoiseUnary<TEST_OP>(Integer::getStaticMemoisedPositive(i), pool);
 
         meter.measure([&](){
             for(size_t i = 0; i <= 100; i++)
-                Unary::memoiseUnary<TypeLogicalNot>(Integer::getStaticMemoisedPositive(i), pool);
+                Unary::memoiseUnary<TEST_OP>(Integer::getStaticMemoisedPositive(i), pool);
         });
     };
 }

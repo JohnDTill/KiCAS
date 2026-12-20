@@ -19,6 +19,8 @@ set(SRC_FILES
     ${SRC}/node/ki_cas_monotonic_arena.h
     ${SRC}/node/ki_cas_node_binary.cpp
     ${INC}/node/ki_cas_node_binary.h
+    ${INC}/node/ki_cas_node_binary_decision_diagram.h
+    ${SRC}/node/ki_cas_node_binary_decision_diagram_pool.h
     ${SRC}/node/ki_cas_node_binary_pool.h
     ${SRC}/node/ki_cas_node_floats.cpp
     ${INC}/node/ki_cas_node_floats.h
@@ -165,6 +167,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/benchmark/unit_benchmark/benchmark_node_binary.cpp
         test/benchmark/unit_benchmark/benchmark_node_nary.cpp
         test/benchmark/unit_benchmark/benchmark_printer.cpp
+        test/benchmark/unit_benchmark/benchmark_boolean_algebra.cpp
     )
     target_compile_definitions(Benchmarks PRIVATE TEST_BUILD)
     set_property(TARGET Benchmarks PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
