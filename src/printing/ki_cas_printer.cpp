@@ -376,9 +376,6 @@ static void appendTypeset(std::string& out, const Metadata& node, TypesetContext
         case TypeLiteralFalse: out += "False"; break;
         case TypeLiteralTrue: out += "True"; break;
         case TypeLiteralPi: out += "π"; break;
-        case TypeLogicalAnd: naryAppendTypeset<PrecAnd, "∧", false>(out, node, ctx); break;
-        case TypeLogicalNot: notAppendTypeset(out, node, ctx); break;
-        case TypeLogicalOr: naryAppendTypeset<PrecOr, " ∨ ", false>(out, node, ctx); break;
         case TypeRatBig: bigratAppendTypeset<is_term>(out, node); break;
         case TypeScalarAdd: naryAppendTypeset<PrecAdd, " + ", true>(out, node, ctx); break;
         case TypeScalarMul: multiplicationAppendTypeset<is_term>(out, node, ctx); break;

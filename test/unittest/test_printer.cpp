@@ -316,28 +316,3 @@ TEST_CASE( "Power precedence" ){
         REQUIRE(out == "(2π)⁜^⏴⁜frac⏴2⏵⏴3⏵⏵");
     }
 }
-
-TEST_CASE( "Logic precedence" ){
-    std::string out;
-    NodePool pool;
-    const SymbolNode& x = Symbol::createSymbol(str_x, pool);
-    const SymbolNode& y = Symbol::createSymbol(str_y, pool);
-    const SymbolNode& z = Symbol::createSymbol(str_z, pool);
-
-    SECTION("x∧(y ∨ z)"){
-        const Metadata* or_data[] = {&y.metadata, &z.metadata};
-        const NaryNode& _or = Nary::createNary<TypeLogicalOr>(or_data, pool);
-        const Metadata* and_data[] = {&x.metadata, &_or.metadata};
-        const NaryNode& n = Nary::createNary<TypeLogicalAnd>(and_data, pool);
-        appendStringTypeset(out, n);
-        REQUIRE(out == "x∧(y ∨ z)");
-    }
-
-    SECTION("¬(x∧y)"){
-        const Metadata* and_data[] = {&x.metadata, &y.metadata};
-        const NaryNode& _and = Nary::createNary<TypeLogicalAnd>(and_data, pool);
-        const UnaryNode& n = Unary::createUnary<TypeLogicalNot>(_and, pool);
-        appendStringTypeset(out, n);
-        REQUIRE(out == "¬(x∧y)");
-    }
-}

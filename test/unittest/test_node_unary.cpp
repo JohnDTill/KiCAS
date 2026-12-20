@@ -6,22 +6,25 @@
 using namespace KiCAS2;
 using namespace KiCAS2::Node;
 
+static constexpr auto TEST_OP = TypeMatrixTranspose;
+static constexpr auto TEST_ALTERNATE_OP = TypeMatrixPsuedoInverse;
+
 TEST_CASE( "Unary - create" ) {
     NodePool pool;
-    const UnaryNode& node = Unary::createUnary<TypeLogicalNot>(FALSE, pool);
+    const UnaryNode& node = Unary::createUnary<TEST_OP>(FALSE, pool);
     REQUIRE(node.child == &FALSE);
-    REQUIRE(node.metadata.type == TypeLogicalNot);
+    REQUIRE(node.metadata.type == TEST_OP);
 }
 
 TEST_CASE( "Unary - memoise" ) {
     NodePool pool;
-    const UnaryNode& node = Unary::memoiseUnary<TypeLogicalNot>(FALSE, pool);
-    REQUIRE(&Unary::memoiseUnary<TypeLogicalNot>(FALSE, pool) == &node);
-    REQUIRE(&Unary::memoiseUnaryNodeFromSamePoolNoCopy<TypeLogicalNot>(node, pool) == &node);
+    const UnaryNode& node = Unary::memoiseUnary<TEST_OP>(FALSE, pool);
+    REQUIRE(&Unary::memoiseUnary<TEST_OP>(FALSE, pool) == &node);
+    REQUIRE(&Unary::memoiseUnaryNodeFromSamePoolNoCopy<TEST_OP>(node, pool) == &node);
 
-    const UnaryNode& node2 = Unary::createUnary<TypeLogicalNot>(TRUE, pool);
-    REQUIRE(&Unary::memoiseUnaryNodeFromSamePoolNoCopy<TypeLogicalNot>(node2, pool) == &node2);
-    REQUIRE(&Unary::memoiseUnary<TypeLogicalNot>(TRUE, pool) == &node2);
+    const UnaryNode& node2 = Unary::createUnary<TEST_OP>(TRUE, pool);
+    REQUIRE(&Unary::memoiseUnaryNodeFromSamePoolNoCopy<TEST_OP>(node2, pool) == &node2);
+    REQUIRE(&Unary::memoiseUnary<TEST_OP>(TRUE, pool) == &node2);
 
     REQUIRE(&node != &node2);
 }
@@ -29,10 +32,10 @@ TEST_CASE( "Unary - memoise" ) {
 #ifndef NDEBUG
 TEST_CASE( "Unary - invalid ops" ) {
     NodePool pool;
-    const UnaryNode& node = Unary::createUnary<TypeLogicalNot>(FALSE, pool);
-    REQUIRE_THROWS(Unary::memoiseUnaryNodeFromSamePoolNoCopy<TypeMatrixTranspose>(node, pool));
+    const UnaryNode& node = Unary::createUnary<TEST_OP>(FALSE, pool);
+    REQUIRE_THROWS(Unary::memoiseUnaryNodeFromSamePoolNoCopy<TEST_ALTERNATE_OP>(node, pool));  // Different op
 
     NodePool pool1;
-    REQUIRE_THROWS(Unary::memoiseUnaryNodeFromSamePoolNoCopy<TypeLogicalNot>(node, pool1));
+    REQUIRE_THROWS(Unary::memoiseUnaryNodeFromSamePoolNoCopy<TEST_OP>(node, pool1));  // Different pool
 }
 #endif
