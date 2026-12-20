@@ -72,9 +72,14 @@ std::strong_ordering operator<=>(NativeRational a, NativeRational b) noexcept {
 
 void NativeRational::reduceInPlace() noexcept {
     assert(den != 0);
+    if(den == 1) [[unlikely]] return;
+    if(num == 0) [[unlikely]] {
+        den = 1;
+        return;
+    }
     const uint64_t gcd = std::gcd(num, den);
     assert(gcd != 0);
-    if(gcd != 1){
+    if(gcd != 1) [[likely]] {
         num /= gcd;
         den /= gcd;
     }
