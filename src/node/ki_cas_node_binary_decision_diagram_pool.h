@@ -20,8 +20,8 @@ struct BinaryDecisionDiagramNodeKey {
 
 struct BinaryDecisionDiagramHash {
     static size_t hashParts(const Metadata* var, const Metadata* hi, const Metadata* lo) noexcept {
-        uint64_t h = hashU64((static_cast<uint64_t>(var->index) << 32) | hi->index);
-        return hashU64(h ^ (static_cast<uint64_t>(lo->index) * 0x9e3779b97f4a7c15ULL));
+        const uint64_t a = (static_cast<uint64_t>(var->index) << 32) | hi->index;
+        return hashU64(a ^ (static_cast<uint64_t>(lo->index) * 0x9e3779b97f4a7c15ULL));
     }
 
     size_t operator()(const BinaryDecisionDiagramNode* n) const noexcept {
@@ -54,7 +54,7 @@ enum class BinaryDecisionDiagramCacheOp : uint8_t {
 /// Direct-mapped computed table for recursive ROBDD operations.
 /// Lazily allocated so NodePools that never touch Boolean algebra pay zero memory.
 class BinaryDecisionDiagramOpCache {
-    static constexpr size_t kCacheSize = 1024;
+    static constexpr size_t kCacheSize = 256;
     static constexpr size_t kCacheMask = kCacheSize - 1;
 
     struct Entry {

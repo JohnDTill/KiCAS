@@ -82,9 +82,16 @@ const Metadata& applyBinary(const Metadata& lhs, const Metadata& rhs, NodePool& 
     const bool lhs_bdd = (lhs.type == TypeBinaryDecisionDiagram);
     const bool rhs_bdd = (rhs.type == TypeBinaryDecisionDiagram);
     if(!lhs_bdd && !rhs_bdd){
-        return (lhs.index < rhs.index)
-            ? applyAtomTop<Op>(lhs, rhs, pool)
-            : applyAtomTop<Op>(rhs, lhs, pool);
+        const Metadata& first = (lhs.index < rhs.index) ? lhs : rhs;
+        const Metadata& second = (lhs.index < rhs.index) ? rhs : lhs;
+        if constexpr (Op == BinaryDecisionDiagramCacheOp::And){
+            return memoiseBinaryDecisionDiagram(first, second, FALSE, pool);
+        }else if constexpr (Op == BinaryDecisionDiagramCacheOp::Or){
+            return memoiseBinaryDecisionDiagram(first, TRUE, second, pool);
+        }else{
+            return memoiseBinaryDecisionDiagram(
+                first, memoiseBinaryDecisionDiagram(second, FALSE, TRUE, pool), second, pool);
+        }
     }
     if(!lhs_bdd && lhs.index <= BinaryDecisionDiagramNode::downcast(rhs).var->index)
         return applyAtomTop<Op>(lhs, rhs, pool);
