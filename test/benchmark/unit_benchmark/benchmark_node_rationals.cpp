@@ -83,6 +83,7 @@ TEST_CASE("Memoise rational") {
                 }
                 pool.rational_manager.memoised_big.clear();
             });
+            mpz_clear(&val._mp_den);
         };
     }
 
@@ -122,6 +123,7 @@ TEST_CASE("Memoise rational") {
                     Rational::memoiseRatWithCopy(val, pool);
                 }
             });
+            mpz_clear(&val._mp_den);
         };
     }
 }

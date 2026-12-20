@@ -13,7 +13,16 @@ namespace Node {
 struct NaryNode {
     Metadata metadata;
     size_t nargs;
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4200)
     const Metadata* args[];
+#pragma warning(pop)
+#elif defined(__GNUC__) || defined(__clang__)
+    __extension__ const Metadata* args[];
+#else
+    const Metadata* args[];
+#endif
 
 private:
     friend class Nary;
