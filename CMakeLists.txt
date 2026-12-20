@@ -17,6 +17,8 @@ set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 set(SRC_FILES
     ${SRC}/arch_macros.h
     ${SRC}/node/ki_cas_monotonic_arena.h
+    ${INC}/node/ki_cas_node_bdd.h
+    ${SRC}/node/ki_cas_node_bdd_pool.h
     ${SRC}/node/ki_cas_node_binary.cpp
     ${INC}/node/ki_cas_node_binary.h
     ${SRC}/node/ki_cas_node_binary_pool.h

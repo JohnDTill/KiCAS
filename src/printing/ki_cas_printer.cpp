@@ -4,6 +4,7 @@
 #include "ki_cas_native_float.h"
 #include "ki_cas_native_integer.h"
 #include "ki_cas_native_rational.h"
+#include "ki_cas_node_bdd.h"
 #include "ki_cas_node_binary.h"
 #include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
@@ -13,6 +14,7 @@
 #include "ki_cas_node_unary.h"
 
 #include <algorithm>
+#include <vector>
 
 // EVENTUALLY: this implementation is messy; clean it up
 
@@ -220,10 +222,152 @@ static void notAppendTypeset(std::string& out, const Metadata& node, TypesetCont
     appendTypeset(out, UnaryNode::getChild(node), ctx);
 }
 
+struct BddLiteral {
+    const Metadata* var;
+    bool positive;
+
+    bool operator==(const BddLiteral& o) const noexcept = default;
+};
+
+using BddCube = std::vector<BddLiteral>;
+
+static void collectBddCubes(const Metadata& n, BddCube& cur, std::vector<BddCube>& cubes) {
+    if(&n == &TRUE){
+        cubes.push_back(cur);
+        return;
+    }
+    if(&n == &FALSE) return;
+    if(n.type != TypeBddIte){
+        cur.push_back({&n, true});
+        cubes.push_back(cur);
+        cur.pop_back();
+        return;
+    }
+
+    const BddNode& b = BddNode::downcast(n);
+    if(b.hi == &TRUE){
+        // v ∨ (¬v ∧ lo) ⇒ v ∨ lo
+        cur.push_back({b.var, true});
+        cubes.push_back(cur);
+        cur.pop_back();
+        collectBddCubes(*b.lo, cur, cubes);
+    }else if(b.lo == &TRUE){
+        // ¬v ∨ (v ∧ hi) ⇒ ¬v ∨ hi
+        cur.push_back({b.var, false});
+        cubes.push_back(cur);
+        cur.pop_back();
+        collectBddCubes(*b.hi, cur, cubes);
+    }else{
+        if(b.hi != &FALSE){
+            cur.push_back({b.var, true});
+            collectBddCubes(*b.hi, cur, cubes);
+            cur.pop_back();
+        }
+        if(b.lo != &FALSE){
+            cur.push_back({b.var, false});
+            collectBddCubes(*b.lo, cur, cubes);
+            cur.pop_back();
+        }
+    }
+}
+
+static bool cubeSubsumes(const BddCube& small, const BddCube& large) noexcept {
+    if(small.size() > large.size()) return false;
+    for(const BddLiteral& lit : small){
+        if(std::find(large.begin(), large.end(), lit) == large.end()) return false;
+    }
+    return true;
+}
+
+static void simplifyBddCubes(std::vector<BddCube>& cubes) {
+    bool changed = true;
+    while(changed){
+        changed = false;
+
+        // One-literal complement absorption: (A ∧ B) ∨ (¬A ∧ B ∧ C) ⇒ (A ∧ B) ∨ (B ∧ C)
+        for(size_t i = 0; i < cubes.size(); ++i){
+            for(size_t j = 0; j < cubes.size(); ++j){
+                if(i == j || cubes[i].size() > cubes[j].size()) continue;
+                size_t comp_idx = cubes[j].size();
+                bool ok = true;
+                for(const BddLiteral& lit : cubes[i]){
+                    if(std::find(cubes[j].begin(), cubes[j].end(), lit) != cubes[j].end()) continue;
+                    const BddLiteral neg{lit.var, !lit.positive};
+                    const auto it = std::find(cubes[j].begin(), cubes[j].end(), neg);
+                    if(it != cubes[j].end() && comp_idx == cubes[j].size()){
+                        comp_idx = static_cast<size_t>(it - cubes[j].begin());
+                    }else{
+                        ok = false;
+                        break;
+                    }
+                }
+                if(ok && comp_idx < cubes[j].size()){
+                    cubes[j].erase(cubes[j].begin() + static_cast<ptrdiff_t>(comp_idx));
+                    changed = true;
+                }
+            }
+        }
+
+        // Subsumption: A ∨ (A ∧ B) ⇒ A
+        for(size_t i = 0; i < cubes.size(); ++i){
+            for(size_t j = cubes.size(); j-- > 0;){
+                if(i != j && cubeSubsumes(cubes[i], cubes[j])){
+                    cubes.erase(cubes.begin() + static_cast<ptrdiff_t>(j));
+                    if(j < i) --i;
+                    changed = true;
+                }
+            }
+        }
+    }
+}
+
+static void bddAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    const BddNode& b = BddNode::downcast(node);
+    if(b.hi == &FALSE && b.lo == &TRUE){
+        out += "¬";
+        ctx.prec = PrecNot;
+        appendTypeset(out, *b.var, ctx);
+        return;
+    }
+
+    BddCube cur;
+    std::vector<BddCube> cubes;
+    collectBddCubes(node, cur, cubes);
+    simplifyBddCubes(cubes);
+
+    const bool is_or = cubes.size() > 1;
+    const bool wrap_or = is_or && ctx.prec > PrecOr;
+    if(wrap_or) out += '(';
+
+    const Precedence cube_parent_prec = is_or ? PrecOr : ctx.prec;
+    for(size_t c = 0; c < cubes.size(); ++c){
+        if(c > 0) out += " ∨ ";
+        const BddCube& cube = cubes[c];
+        const bool is_and = cube.size() > 1;
+        const bool wrap_and = is_and && cube_parent_prec > PrecAnd;
+        if(wrap_and) out += '(';
+        for(size_t k = 0; k < cube.size(); ++k){
+            if(k > 0) out += "∧";
+            TypesetContext lit_ctx = ctx;
+            if(!cube[k].positive){
+                out += "¬";
+                lit_ctx.prec = PrecNot;
+            }else{
+                lit_ctx.prec = is_and ? PrecAnd : cube_parent_prec;
+            }
+            appendTypeset(out, *cube[k].var, lit_ctx);
+        }
+        if(wrap_and) out += ')';
+    }
+
+    if(wrap_or) out += ')';
+}
+
 template<bool is_term>
 static void appendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
     switch(node.type){
         case TypeFloat: floatAppend<is_term>(out, node); break;
+        case TypeBddIte: bddAppendTypeset(out, node, ctx); break;
         case TypeZero: out += '0'; break;
         case TypeIntNativePos: write_native_int(out, NativeIntegerNode::downcast(node).payload); break;
         case TypeIntNativeNeg: negIntAppend<is_term>(out, node); break;

@@ -2,6 +2,7 @@
 #define KI_CAS_NODE_POOL_H
 
 #include "ki_cas_monotonic_arena.h"
+#include "ki_cas_node_bdd_pool.h"
 #include "ki_cas_node_integers_pool.h"
 #include "ki_cas_node_rationals_pool.h"
 #include "ki_cas_node_unary_pool.h"
@@ -47,6 +48,7 @@ public:
     NodePoolUnaryManager unary_manager;
     NodePoolBinaryManager binary_manager;
     NodePoolNaryManager nary_manager;
+    NodePoolBddManager bdd_manager;
 
     explicit NodePool(size_t initial_buffer_size = 64 * 1024) NOEXCEPT_IN_RELEASE;
     NodePool(const NodePool&) = delete;

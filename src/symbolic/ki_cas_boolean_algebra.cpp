@@ -1,98 +1,188 @@
 #include "ki_cas_boolean_algebra.h"
 
-#include "ki_cas_node_unary.h"
+#include "ki_cas_node_bdd.h"
+#include "ki_cas_node_pool.h"
+
+#include <utility>
 
 namespace KiCAS2 {
 
 namespace Node {
 
-const Metadata& logicalNot(const Metadata& arg, NodePool& pool) {
-    switch(arg.type){
-        case TypeLiteralFalse: return TRUE;                         // ¬FALSE  ⇒  TRUE
-        case TypeLiteralTrue:  return FALSE;                        // ¬TRUE  ⇒  FALSE
-        case TypeLogicalNot:   return UnaryNode::getChild(arg);     // ¬(¬A)  ⇒  A
-        // case TypeLogicalAnd:   return logicalOr(map(&Context::NOT,arg));   // ¬(A ∧ B)  ⇒  ¬A ∨ ¬B
-        // case TypeLogicalOr:    return logicalAnd(map(&Context::NOT,arg));  // ¬(A ∨ B)  ⇒  ¬A ∧ ¬B
-        default: return Unary::memoiseUnary<TypeLogicalNot>(arg, pool);
-    }
+namespace {
+
+struct BddView {
+    const Metadata* var;
+    const Metadata* hi;
+    const Metadata* lo;
+};
+
+inline bool isTerminal(const Metadata& n) noexcept {
+    return n.type == TypeLiteralFalse || n.type == TypeLiteralTrue;
 }
 
-#define FRAME_RETURN(x) do { \
-    const Metadata& ans = x; \
-    stack.popFrame(); \
-    return ans; \
-} while (0);
+/// Treat both `BddNode` and bare atoms uniformly as `ITE(var, hi, lo)`.
+inline BddView decompose(const Metadata& n) noexcept {
+    if(n.type == TypeBddIte){
+        const BddNode& b = BddNode::downcast(n);
+        return {b.var, b.hi, b.lo};
+    }
+    return {&n, &TRUE, &FALSE};
+}
+
+/// Create or retrieve the canonical ROBDD node for `ITE(var, hi, lo)`.
+const Metadata& mkBdd(
+    const Metadata& var, const Metadata& hi, const Metadata& lo, NodePool& pool) {
+    if(&hi == &lo) return hi;                        // Reduced: redundant branch
+    if(&hi == &TRUE && &lo == &FALSE) return var;    // Positive atom stays bare
+
+    return pool.bdd_manager.memoised.getOrCreate(
+        BddNodeKey{&var, &hi, &lo},
+        [&]() -> const BddNode& {
+            void* ptr = pool.mem.allocate(sizeof(BddNode), alignof(BddNode));
+            const BddNode& node = *new (ptr) BddNode(pool.claimNodeIndex(), var, hi, lo);
+            REGISTER_NODE(pool, node);
+            return node;
+        });
+}
+
+template<BddCacheOp Op>
+const Metadata& applyBinary(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
+    ASSERT(pool.containsNode(lhs));
+    ASSERT(pool.containsNode(rhs));
+
+    if constexpr (Op == BddCacheOp::And){
+        if(&lhs == &FALSE || &rhs == &FALSE) return FALSE;
+        if(&lhs == &TRUE) return rhs;
+        if(&rhs == &TRUE) return lhs;
+        if(&lhs == &rhs) return lhs;
+    }else if constexpr (Op == BddCacheOp::Or){
+        if(&lhs == &TRUE || &rhs == &TRUE) return TRUE;
+        if(&lhs == &FALSE) return rhs;
+        if(&rhs == &FALSE) return lhs;
+        if(&lhs == &rhs) return lhs;
+    }else if constexpr (Op == BddCacheOp::Xor){
+        if(&lhs == &FALSE) return rhs;
+        if(&rhs == &FALSE) return lhs;
+        if(&lhs == &TRUE) return logicalNot(rhs, pool);
+        if(&rhs == &TRUE) return logicalNot(lhs, pool);
+        if(&lhs == &rhs) return FALSE;
+    }
+
+    // All three ops are commutative: canonicalise argument order for the computed table.
+    const Metadata* a = &lhs;
+    const Metadata* b = &rhs;
+    if(a->index > b->index) std::swap(a, b);
+
+    if(const Metadata* cached = pool.bdd_manager.op_cache.lookup(Op, a, b))
+        return *cached;
+
+    const BddView va = decompose(*a);
+    const BddView vb = decompose(*b);
+
+    const Metadata* top_var;
+    const Metadata* a_hi;
+    const Metadata* a_lo;
+    const Metadata* b_hi;
+    const Metadata* b_lo;
+
+    if(va.var->index == vb.var->index){
+        top_var = va.var;
+        a_hi = va.hi;  a_lo = va.lo;
+        b_hi = vb.hi;  b_lo = vb.lo;
+    }else if(va.var->index < vb.var->index){
+        top_var = va.var;
+        a_hi = va.hi;  a_lo = va.lo;
+        b_hi = b;      b_lo = b;
+    }else{
+        top_var = vb.var;
+        a_hi = a;      a_lo = a;
+        b_hi = vb.hi;  b_lo = vb.lo;
+    }
+
+    const Metadata& hi = applyBinary<Op>(*a_hi, *b_hi, pool);
+    const Metadata& lo = applyBinary<Op>(*a_lo, *b_lo, pool);
+    const Metadata& res = mkBdd(*top_var, hi, lo, pool);
+
+    pool.bdd_manager.op_cache.store(Op, a, b, &res);
+    return res;
+}
+
+}  // namespace
+
+const Metadata& logicalNot(const Metadata& arg, NodePool& pool) {
+    ASSERT(pool.containsNode(arg));
+
+    if(&arg == &FALSE) return TRUE;
+    if(&arg == &TRUE) return FALSE;
+    if(arg.type != TypeBddIte) return mkBdd(arg, FALSE, TRUE, pool);
+
+    const BddNode& b = BddNode::downcast(arg);
+    if(b.hi == &FALSE && b.lo == &TRUE) return *b.var;  // ¬(¬A) ⇒ A fast path
+
+    if(const Metadata* cached = pool.bdd_manager.op_cache.lookup(BddCacheOp::Not, &arg, &arg))
+        return *cached;
+
+    const Metadata& hi = logicalNot(*b.hi, pool);
+    const Metadata& lo = logicalNot(*b.lo, pool);
+    const Metadata& res = mkBdd(*b.var, hi, lo, pool);
+
+    pool.bdd_manager.op_cache.store(BddCacheOp::Not, &arg, &arg, &res);
+    return res;
+}
+
+const Metadata& logicalAnd(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
+    return applyBinary<BddCacheOp::And>(lhs, rhs, pool);
+}
+
+const Metadata& logicalOr(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
+    return applyBinary<BddCacheOp::Or>(lhs, rhs, pool);
+}
+
+const Metadata& logicalXor(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
+    return applyBinary<BddCacheOp::Xor>(lhs, rhs, pool);
+}
+
+const Metadata& logicalImplies(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
+    return logicalOr(logicalNot(lhs, pool), rhs, pool);
+}
 
 const Metadata& logicalAnd(NodeStack& stack, NodePool& pool) {
-    // Annihilator rule: any condition being FALSE makes the OR expression FALSE
-    for(const Metadata* node : stack.lastFrame()) if(node == &FALSE) FRAME_RETURN(FALSE);
-
-    // Identity rule: TRUE conditions are not relevant
-    stack.removeFromLastFrame(TRUE);
-
-    //     // Flatten: (A ∧ B) ∧ C  ⇒  A ∧ B ∧ C
-    //     flattenCommutative(OP_AND, frame_start);
-
-    //     // Idempotence: A ∧ A  ⇒  A
-    //     removeDuplicates(frame_start);
-
-    //     // Complementation: A ∧ ¬A  ⇒  False
-    //     if(containsLogicalComplements(frameData(), frameNargs())) FRAME_RETURN(FALSE);
-
-    //     // Disjunctive Normal Forms: A ∧ (B ∨ C)  ⇒  (A ∧ B) ∨ (A ∧ C)
-    //     if(convertToDisjunctiveNormalForm(frame_start)) FRAME_RETURN( OR(frameStartIndex()) );
-
-    //     // Result based on number of remaining arguments
-    //     switch(frameNargs()){
-    //     case 0: FRAME_RETURN(TRUE);  // Removed all conditions for being TRUE, then result must be TRUE
-    //     case 1: FRAME_RETURN(stack.back());
-    //     default: FRAME_RETURN(memoiseUnorderedNary(OP_AND, frameData(), frameNargs()));
-    //     }
-
-    FRAME_RETURN(TRUE);
+    const Metadata* acc = &TRUE;
+    for(const Metadata* node : stack.lastFrame()){
+        acc = &logicalAnd(*acc, *node, pool);
+        if(acc == &FALSE) break;
+    }
+    stack.popFrame();
+    return *acc;
 }
 
-// const Metadata& logicalOr(NodeStack& stack, NodePool& pool) {
+const Metadata& logicalOr(NodeStack& stack, NodePool& pool) {
+    const Metadata* acc = &FALSE;
+    for(const Metadata* node : stack.lastFrame()){
+        acc = &logicalOr(*acc, *node, pool);
+        if(acc == &TRUE) break;
+    }
+    stack.popFrame();
+    return *acc;
+}
 
-// }
+const Metadata& logicalRestrict(const Metadata& expr, const Metadata& var, bool value, NodePool& pool) {
+    ASSERT(pool.containsNode(expr));
+    ASSERT(pool.containsNode(var));
+    ASSERT(var.type != TypeBddIte && !isTerminal(var));
 
-// PUB NodeIndex Ctx::OR(StackIndex frame_start) alloc_except {
-//     bool performed_rewrite;
-//     do {
-//         performed_rewrite = false;
+    if(isTerminal(expr)) return expr;
+    if(expr.type != TypeBddIte) return (&expr == &var) ? (value ? TRUE : FALSE) : expr;
 
-//         // Annihilator rule: any condition being TRUE makes the OR expression TRUE
-//         for(StackIndex i = frameEndIndex(); i-->frame_start;) if(stack[i] == TRUE) FRAME_RETURN(TRUE);
+    const BddNode& b = BddNode::downcast(expr);
+    if(b.var->index > var.index) return expr;  // Ordered invariant: var cannot appear below b
+    if(b.var == &var) return value ? *b.hi : *b.lo;
 
-//         // Identity rule: FALSE conditions are not relevant
-//         removeNodeFromCurrentFrame(FALSE);
-
-//         // Flatten: (A ∨ B) ∨ C  ⇒  A ∨ B ∨ C
-//         flattenCommutative(OP_OR, frame_start);
-
-//         // Idempotence: A ∨ A  ⇒  A
-//         removeDuplicates(frame_start);
-
-//         // Complementation: A ∨ ¬A  ⇒  True
-//         if(containsLogicalComplements(frameData(), frameNargs())) FRAME_RETURN(TRUE);
-
-//         // Absorb: A ∨ (A ∧ B) ⇒ A
-//         absorb(frame_start);
-
-//         // Complementation OR(AND): A ∨ (B ∧ ¬A) ⇒ A ∨ B
-//         performed_rewrite |= removeComplements_OR_AND(frame_start);
-
-//         // Complementation OR(AND,AND): (A ∧ B) ∨ (A ∧ ¬B) ⇒ A
-//         performed_rewrite |= removeComplements_OR_AND_AND(frame_start);
-//     } while( performed_rewrite );
-
-//     // Result based on number of remaining arguments
-//     switch(frameNargs()){
-//     case 0: FRAME_RETURN(FALSE);  // Removed all conditions with none being TRUE
-//     case 1: FRAME_RETURN(stack.back());
-//     default: FRAME_RETURN(memoiseUnorderedNary(OP_OR, frameData(), frameNargs()));
-//     }
-// }
+    const Metadata& hi = logicalRestrict(*b.hi, var, value, pool);
+    const Metadata& lo = logicalRestrict(*b.lo, var, value, pool);
+    return mkBdd(*b.var, hi, lo, pool);
+}
 
 }  // namespace Node
 
