@@ -71,7 +71,7 @@ struct mpzEquality {
 struct NodePoolIntManager {
     std::vector<__mpz_struct*> to_free;  // Big numbers which have been dynamically allocated
     NodeSet<NativeIntegerNode, NativeIntHash, NativeIntEquality> memoised_native;
-    NodeSet<BigIntegerNode, mpzHash, mpzEquality> memoised_big;
+    NodeSet<BigIntegerNode, mpzHash, mpzEquality, true> memoised_big;
 
     NodePoolIntManager() = default;
     NodePoolIntManager(const NodePoolIntManager&) = delete;

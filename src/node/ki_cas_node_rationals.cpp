@@ -53,14 +53,16 @@ const Metadata& Rational::memoiseRationalDynamic(NativeRational val, NodePool& p
     ASSERT(!isStaticallyMemoised(val));
 
     if constexpr (!is_val_reduced){
-        const auto gcd = std::gcd(val.num, val.den);
-        if(gcd != 1) [[unlikely]] {
-            val.num /= gcd;
-            val.den /= gcd;
-            if(isStaticallyMemoised(val)) [[likely]]
-                return getStaticMemoised<is_positive>(val);
+        if(val.den != 1) [[likely]] {
+            const auto gcd = std::gcd(val.num, val.den);
+            if(gcd != 1) [[unlikely]] {
+                val.num /= gcd;
+                val.den /= gcd;
+                if(isStaticallyMemoised(val)) [[likely]]
+                    return getStaticMemoised<is_positive>(val);
+            }
         }
-        if(val.den == 1)
+        if(val.den == 1) [[unlikely]]
             return is_positive ? Integer::memoiseIntPositive(val.num, pool)
                                : Integer::memoiseIntNegative(val.num, pool);
     }

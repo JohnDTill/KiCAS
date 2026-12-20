@@ -72,9 +72,14 @@ std::strong_ordering operator<=>(NativeRational a, NativeRational b) noexcept {
 
 void NativeRational::reduceInPlace() noexcept {
     assert(den != 0);
+    if(den == 1) [[unlikely]] return;
+    if(num == 0) [[unlikely]] {
+        den = 1;
+        return;
+    }
     const uint64_t gcd = std::gcd(num, den);
     assert(gcd != 0);
-    if(gcd != 1){
+    if(gcd != 1) [[likely]] {
         num /= gcd;
         den /= gcd;
     }
@@ -321,7 +326,9 @@ bool ckd_strscientific2rat(NativeRational* result, std::string_view str) noexcep
         decimal_index -= (size_before_shaving_leading_zeros - pre_exponent.size());
         if(pre_exponent.size() > MAX_NATIVE_POWER_OF_TEN + 1) [[unlikely]] return true;
         num = parseDecimalAsInt(pre_exponent, decimal_index);
-        numTenFactors -= static_cast<int32_t>(pre_exponent.size()-(decimal_index+1));
+        const size_t digits_after_decimal = pre_exponent.size()-(decimal_index+1);
+        if (digits_after_decimal > 10000) [[unlikely]] return true;
+        numTenFactors -= static_cast<int32_t>(digits_after_decimal);
     }else{
         shaveLeadingZeros(pre_exponent);
         const size_t size_before_shaving_tail = pre_exponent.size();
@@ -329,6 +336,11 @@ bool ckd_strscientific2rat(NativeRational* result, std::string_view str) noexcep
         if(pre_exponent.size() > MAX_NATIVE_POWER_OF_TEN) [[unlikely]] return true;
         num = knownfit_str2int(pre_exponent);
         numTenFactors += static_cast<int32_t>(size_before_shaving_tail - pre_exponent.size());
+    }
+
+    if(num == 0) [[unlikely]] {
+        *result = NativeRational(0, 1);
+        return false;
     }
 
     if(numTenFactors >= 0){

@@ -9,10 +9,10 @@ namespace Node {
 
 /// A space to write on for each node.
 struct NodeScratchSpace {
-    bool is_visited;
+    bool is_visited;  // Intentionally uninitialised, algorithms must account for this
 
 #ifdef SUPPORT_NONUNIQUE_UNSORTED
-    uint16_t count;
+    uint16_t count;  // Intentionally uninitialised, algorithms must account for this
 #endif
 };
 
