@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -48,15 +49,26 @@ inline size_t hashPtr(const void* p) noexcept {
 
 /// Append-only open-addressed hash set for canonical node pointers.
 /// Supports single-hash, single-probe getOrCreate on both hits and misses.
-template<class NodeT, class Hash, class Equal>
+/// When CacheHash is false, each slot stores only a pointer (half the cache footprint)
+/// and re-hashes on grow; set CacheHash = true for variable-length nodes with expensive
+/// hashing or equality (BigInteger, BigRational, Nary).
+template<class NodeT, class Hash, class Equal, bool CacheHash = false>
 class NodeSet {
-    struct Slot {
+    struct CachedSlot {
         const NodeT* node = nullptr;
         size_t hash = 0;
     };
+    using Slot = std::conditional_t<CacheHash, CachedSlot, const NodeT*>;
+
+    static const NodeT* slotNode(const Slot& s) noexcept {
+        if constexpr (CacheHash) return s.node;
+        else return s;
+    }
 
     std::vector<Slot> slots;
     size_t count = 0;
+    size_t mask = 0;
+    size_t max_load = 0;
     Hash hasher;
     Equal equal;
 
@@ -65,12 +77,18 @@ class NodeSet {
         const size_t new_mask = new_cap - 1;
         std::vector<Slot> next(new_cap);
         for(const Slot& s : slots){
-            if(!s.node) continue;
-            size_t i = s.hash & new_mask;
-            while(next[i].node) i = (i + 1) & new_mask;
+            const NodeT* const node = slotNode(s);
+            if(!node) continue;
+            size_t h;
+            if constexpr (CacheHash) h = s.hash;
+            else h = hasher(node);
+            size_t i = h & new_mask;
+            while(slotNode(next[i])) i = (i + 1) & new_mask;
             next[i] = s;
         }
         slots.swap(next);
+        mask = new_mask;
+        max_load = new_cap - (new_cap >> 2);
     }
 
 public:
@@ -81,24 +99,33 @@ public:
     std::pair<const NodeT&, bool> tryEmplace(const Key& key, Factory&& create) {
         const size_t h = hasher(key);
         size_t i = 0;
-        if(!slots.empty()){
-            const size_t mask = slots.size() - 1;
+        if(max_load != 0) [[likely]] {
+            const Slot* const data = slots.data();
             i = h & mask;
-            while(slots[i].node){
-                if(slots[i].hash == h && equal(slots[i].node, key))
-                    return {*slots[i].node, false};
+            while(const NodeT* const existing = slotNode(data[i])){
+                if constexpr (CacheHash) {
+                    if(data[i].hash == h && equal(existing, key))
+                        return {*existing, false};
+                } else {
+                    if(equal(existing, key))
+                        return {*existing, false};
+                }
                 i = (i + 1) & mask;
             }
         }
 
         const NodeT& created = create();
-        if((count + 1) * 4 >= slots.size() * 3){
+        if(count >= max_load) [[unlikely]] {
             grow();
-            const size_t mask = slots.size() - 1;
+            const Slot* const data = slots.data();
             i = h & mask;
-            while(slots[i].node) i = (i + 1) & mask;
+            while(slotNode(data[i])) i = (i + 1) & mask;
         }
-        slots[i] = Slot{&created, h};
+        if constexpr (CacheHash) {
+            slots[i] = CachedSlot{&created, h};
+        } else {
+            slots[i] = &created;
+        }
         ++count;
         return {created, true};
     }

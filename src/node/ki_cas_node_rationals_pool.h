@@ -77,7 +77,7 @@ struct mpqEquality {
 /// Memory management specifically for rationals, to be included in wider pool
 struct NodePoolRationalManager {
     NodeSet<NativeRationalNode, NativeRatHash, NativeRatEquality> memoised_native;
-    NodeSet<BigRationalNode, mpqHash, mpqEquality> memoised_big;
+    NodeSet<BigRationalNode, mpqHash, mpqEquality, true> memoised_big;
 };
 
 }  // namespace Node

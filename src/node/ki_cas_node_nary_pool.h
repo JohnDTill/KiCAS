@@ -113,11 +113,11 @@ struct NaryEqualityUnorderedNonunique {
 
 /// Memory management specifically for n-ary nodes, to be included in wider pool
 struct NodePoolNaryManager {
-    NodeSet<NaryNode, NaryHashOrdered, NaryEqualityOrdered> memoised_ordered;
-    NodeSet<NaryNode, NaryHashUnordered, NaryEqualityUnordered> memoised_unordered;
+    NodeSet<NaryNode, NaryHashOrdered, NaryEqualityOrdered, true> memoised_ordered;
+    NodeSet<NaryNode, NaryHashUnordered, NaryEqualityUnordered, true> memoised_unordered;
 
     #ifdef SUPPORT_NONUNIQUE_UNSORTED
-    NodeSet<NaryNode, NaryHashUnordered, NaryEqualityUnorderedNonunique> memoised_unordered_nonunique;
+    NodeSet<NaryNode, NaryHashUnordered, NaryEqualityUnorderedNonunique, true> memoised_unordered_nonunique;
     #endif
 
     NodePoolNaryManager(std::vector<NodeScratchSpace>& scratch, const uint32_t& num_nodes)
