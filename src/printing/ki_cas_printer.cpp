@@ -4,7 +4,7 @@
 #include "ki_cas_native_float.h"
 #include "ki_cas_native_integer.h"
 #include "ki_cas_native_rational.h"
-#include "ki_cas_node_bdd.h"
+#include "ki_cas_node_binary_decision_diagram.h"
 #include "ki_cas_node_binary.h"
 #include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
@@ -237,14 +237,14 @@ static void collectBddCubes(const Metadata& n, BddCube& cur, std::vector<BddCube
         return;
     }
     if(&n == &FALSE) return;
-    if(n.type != TypeBddIte){
+    if(n.type != TypeBinaryDecisionDiagram){
         cur.push_back({&n, true});
         cubes.push_back(cur);
         cur.pop_back();
         return;
     }
 
-    const BddNode& b = BddNode::downcast(n);
+    const BinaryDecisionDiagramNode& b = BinaryDecisionDiagramNode::downcast(n);
     if(b.hi == &TRUE){
         // v ∨ (¬v ∧ lo) ⇒ v ∨ lo
         cur.push_back({b.var, true});
@@ -322,7 +322,7 @@ static void simplifyBddCubes(std::vector<BddCube>& cubes) {
 }
 
 static void bddAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
-    const BddNode& b = BddNode::downcast(node);
+    const BinaryDecisionDiagramNode& b = BinaryDecisionDiagramNode::downcast(node);
     if(b.hi == &FALSE && b.lo == &TRUE){
         out += "¬";
         ctx.prec = PrecNot;
@@ -367,7 +367,7 @@ template<bool is_term>
 static void appendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
     switch(node.type){
         case TypeFloat: floatAppend<is_term>(out, node); break;
-        case TypeBddIte: bddAppendTypeset(out, node, ctx); break;
+        case TypeBinaryDecisionDiagram: bddAppendTypeset(out, node, ctx); break;
         case TypeZero: out += '0'; break;
         case TypeIntNativePos: write_native_int(out, NativeIntegerNode::downcast(node).payload); break;
         case TypeIntNativeNeg: negIntAppend<is_term>(out, node); break;

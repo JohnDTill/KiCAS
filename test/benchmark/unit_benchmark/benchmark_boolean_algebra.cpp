@@ -71,7 +71,7 @@ TEST_CASE("Boolean Algebra") {
             const Metadata& y = Symbol::createSymbol("y", pool);
 
             meter.measure([&]() {
-                pool.bdd_manager.op_cache.clear();
+                pool.binary_decision_diagram_manager.op_cache.clear();
                 auto f = stack.frame();
                 f.push(logicalAnd(x, y, pool));
                 f.push(logicalAnd(logicalNot(x, pool), y, pool));
@@ -91,7 +91,7 @@ TEST_CASE("Boolean Algebra") {
             const Metadata& c = Symbol::createSymbol("C", pool);
 
             meter.measure([&]() {
-                pool.bdd_manager.op_cache.clear();
+                pool.binary_decision_diagram_manager.op_cache.clear();
                 const Metadata& na = logicalNot(a, pool);
                 const Metadata& nb = logicalNot(b, pool);
                 const Metadata& nc = logicalNot(c, pool);
@@ -120,7 +120,7 @@ TEST_CASE("Boolean Algebra") {
             }
 
             meter.measure([&]() {
-                pool.bdd_manager.op_cache.clear();
+                pool.binary_decision_diagram_manager.op_cache.clear();
                 return &logicalAnd(clauses, pool);
             });
         };

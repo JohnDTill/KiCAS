@@ -1,6 +1,6 @@
 #include "ki_cas_boolean_algebra.h"
 
-#include "ki_cas_node_bdd.h"
+#include "ki_cas_node_binary_decision_diagram.h"
 #include "ki_cas_node_pool.h"
 
 #include <utility>
@@ -11,7 +11,7 @@ namespace Node {
 
 namespace {
 
-struct BddView {
+struct BinaryDecisionDiagramView {
     const Metadata* var;
     const Metadata* hi;
     const Metadata* lo;
@@ -22,46 +22,46 @@ inline bool isTerminal(const Metadata& n) noexcept {
 }
 
 /// Treat both `BddNode` and bare atoms uniformly as `ITE(var, hi, lo)`.
-inline BddView decompose(const Metadata& n) noexcept {
-    if(n.type == TypeBddIte){
-        const BddNode& b = BddNode::downcast(n);
+inline BinaryDecisionDiagramView decompose(const Metadata& n) noexcept {
+    if(n.type == TypeBinaryDecisionDiagram){
+        const BinaryDecisionDiagramNode& b = BinaryDecisionDiagramNode::downcast(n);
         return {b.var, b.hi, b.lo};
     }
     return {&n, &TRUE, &FALSE};
 }
 
 /// Create or retrieve the canonical ROBDD node for `ITE(var, hi, lo)`.
-const Metadata& mkBdd(
+const Metadata& memoiseBinaryDecisionDiagram(
     const Metadata& var, const Metadata& hi, const Metadata& lo, NodePool& pool) {
     if(&hi == &lo) return hi;                        // Reduced: redundant branch
     if(&hi == &TRUE && &lo == &FALSE) return var;    // Positive atom stays bare
 
-    return pool.bdd_manager.memoised.getOrCreate(
-        BddNodeKey{&var, &hi, &lo},
-        [&]() -> const BddNode& {
-            void* ptr = pool.mem.allocate(sizeof(BddNode), alignof(BddNode));
-            const BddNode& node = *new (ptr) BddNode(pool.claimNodeIndex(), var, hi, lo);
+    return pool.binary_decision_diagram_manager.memoised.getOrCreate(
+        BinaryDecisionDiagramNodeKey{&var, &hi, &lo},
+        [&]() -> const BinaryDecisionDiagramNode& {
+            void* ptr = pool.mem.allocate(sizeof(BinaryDecisionDiagramNode), alignof(BinaryDecisionDiagramNode));
+            const BinaryDecisionDiagramNode& node = *new (ptr) BinaryDecisionDiagramNode(pool.claimNodeIndex(), var, hi, lo);
             REGISTER_NODE(pool, node);
             return node;
         });
 }
 
-template<BddCacheOp Op>
+template<BinaryDecisionDiagramCacheOp Op>
 const Metadata& applyBinary(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
     ASSERT(pool.containsNode(lhs));
     ASSERT(pool.containsNode(rhs));
 
-    if constexpr (Op == BddCacheOp::And){
+    if constexpr (Op == BinaryDecisionDiagramCacheOp::And){
         if(&lhs == &FALSE || &rhs == &FALSE) return FALSE;
         if(&lhs == &TRUE) return rhs;
         if(&rhs == &TRUE) return lhs;
         if(&lhs == &rhs) return lhs;
-    }else if constexpr (Op == BddCacheOp::Or){
+    }else if constexpr (Op == BinaryDecisionDiagramCacheOp::Or){
         if(&lhs == &TRUE || &rhs == &TRUE) return TRUE;
         if(&lhs == &FALSE) return rhs;
         if(&rhs == &FALSE) return lhs;
         if(&lhs == &rhs) return lhs;
-    }else if constexpr (Op == BddCacheOp::Xor){
+    }else if constexpr (Op == BinaryDecisionDiagramCacheOp::Xor){
         if(&lhs == &FALSE) return rhs;
         if(&rhs == &FALSE) return lhs;
         if(&lhs == &TRUE) return logicalNot(rhs, pool);
@@ -74,11 +74,11 @@ const Metadata& applyBinary(const Metadata& lhs, const Metadata& rhs, NodePool& 
     const Metadata* b = &rhs;
     if(a->index > b->index) std::swap(a, b);
 
-    if(const Metadata* cached = pool.bdd_manager.op_cache.lookup(Op, a, b))
+    if(const Metadata* cached = pool.binary_decision_diagram_manager.op_cache.lookup(Op, a, b))
         return *cached;
 
-    const BddView va = decompose(*a);
-    const BddView vb = decompose(*b);
+    const BinaryDecisionDiagramView va = decompose(*a);
+    const BinaryDecisionDiagramView vb = decompose(*b);
 
     const Metadata* top_var;
     const Metadata* a_hi;
@@ -102,9 +102,9 @@ const Metadata& applyBinary(const Metadata& lhs, const Metadata& rhs, NodePool& 
 
     const Metadata& hi = applyBinary<Op>(*a_hi, *b_hi, pool);
     const Metadata& lo = applyBinary<Op>(*a_lo, *b_lo, pool);
-    const Metadata& res = mkBdd(*top_var, hi, lo, pool);
+    const Metadata& res = memoiseBinaryDecisionDiagram(*top_var, hi, lo, pool);
 
-    pool.bdd_manager.op_cache.store(Op, a, b, &res);
+    pool.binary_decision_diagram_manager.op_cache.store(Op, a, b, &res);
     return res;
 }
 
@@ -115,32 +115,32 @@ const Metadata& logicalNot(const Metadata& arg, NodePool& pool) {
 
     if(&arg == &FALSE) return TRUE;
     if(&arg == &TRUE) return FALSE;
-    if(arg.type != TypeBddIte) return mkBdd(arg, FALSE, TRUE, pool);
+    if(arg.type != TypeBinaryDecisionDiagram) return memoiseBinaryDecisionDiagram(arg, FALSE, TRUE, pool);
 
-    const BddNode& b = BddNode::downcast(arg);
+    const BinaryDecisionDiagramNode& b = BinaryDecisionDiagramNode::downcast(arg);
     if(b.hi == &FALSE && b.lo == &TRUE) return *b.var;  // ¬(¬A) ⇒ A fast path
 
-    if(const Metadata* cached = pool.bdd_manager.op_cache.lookup(BddCacheOp::Not, &arg, &arg))
+    if(const Metadata* cached = pool.binary_decision_diagram_manager.op_cache.lookup(BinaryDecisionDiagramCacheOp::Not, &arg, &arg))
         return *cached;
 
     const Metadata& hi = logicalNot(*b.hi, pool);
     const Metadata& lo = logicalNot(*b.lo, pool);
-    const Metadata& res = mkBdd(*b.var, hi, lo, pool);
+    const Metadata& res = memoiseBinaryDecisionDiagram(*b.var, hi, lo, pool);
 
-    pool.bdd_manager.op_cache.store(BddCacheOp::Not, &arg, &arg, &res);
+    pool.binary_decision_diagram_manager.op_cache.store(BinaryDecisionDiagramCacheOp::Not, &arg, &arg, &res);
     return res;
 }
 
 const Metadata& logicalAnd(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
-    return applyBinary<BddCacheOp::And>(lhs, rhs, pool);
+    return applyBinary<BinaryDecisionDiagramCacheOp::And>(lhs, rhs, pool);
 }
 
 const Metadata& logicalOr(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
-    return applyBinary<BddCacheOp::Or>(lhs, rhs, pool);
+    return applyBinary<BinaryDecisionDiagramCacheOp::Or>(lhs, rhs, pool);
 }
 
 const Metadata& logicalXor(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
-    return applyBinary<BddCacheOp::Xor>(lhs, rhs, pool);
+    return applyBinary<BinaryDecisionDiagramCacheOp::Xor>(lhs, rhs, pool);
 }
 
 const Metadata& logicalImplies(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
@@ -168,18 +168,18 @@ const Metadata& logicalOr(std::span<const Metadata* const> args, NodePool& pool)
 const Metadata& logicalRestrict(const Metadata& expr, const Metadata& var, bool value, NodePool& pool) {
     ASSERT(pool.containsNode(expr));
     ASSERT(pool.containsNode(var));
-    ASSERT(var.type != TypeBddIte && !isTerminal(var));
+    ASSERT(var.type != TypeBinaryDecisionDiagram && !isTerminal(var));
 
     if(isTerminal(expr)) return expr;
-    if(expr.type != TypeBddIte) return (&expr == &var) ? (value ? TRUE : FALSE) : expr;
+    if(expr.type != TypeBinaryDecisionDiagram) return (&expr == &var) ? (value ? TRUE : FALSE) : expr;
 
-    const BddNode& b = BddNode::downcast(expr);
+    const BinaryDecisionDiagramNode& b = BinaryDecisionDiagramNode::downcast(expr);
     if(b.var->index > var.index) return expr;  // Ordered invariant: var cannot appear below b
     if(b.var == &var) return value ? *b.hi : *b.lo;
 
     const Metadata& hi = logicalRestrict(*b.hi, var, value, pool);
     const Metadata& lo = logicalRestrict(*b.lo, var, value, pool);
-    return mkBdd(*b.var, hi, lo, pool);
+    return memoiseBinaryDecisionDiagram(*b.var, hi, lo, pool);
 }
 
 }  // namespace Node

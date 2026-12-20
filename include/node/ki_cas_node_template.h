@@ -23,7 +23,7 @@ enum Type : uint32_t {
     TypeRatNativeNeg,
     TypeRatBig,
     TypeFloat,
-    TypeBddIte,
+    TypeBinaryDecisionDiagram,
     #include "ki_cas_constexpr_memoised_node_codegen_unary_types.inc"
     #include "ki_cas_constexpr_memoised_node_codegen_binary_types.inc"
     #include "ki_cas_constexpr_memoised_node_codegen_nary_types.inc"
