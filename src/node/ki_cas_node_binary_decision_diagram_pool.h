@@ -51,7 +51,7 @@ enum class BinaryDecisionDiagramCacheOp : uint8_t {
     Xor,
 };
 
-/// Direct-mapped computed table for memoising recursive ROBDD operations.
+/// Direct-mapped computed table for recursive ROBDD operations.
 /// Lazily allocated so NodePools that never touch Boolean algebra pay zero memory.
 class BinaryDecisionDiagramOpCache {
     static constexpr size_t kCacheSize = 1024;
