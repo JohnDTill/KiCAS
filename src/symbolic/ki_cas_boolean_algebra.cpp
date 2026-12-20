@@ -148,20 +148,18 @@ const Metadata& logicalImplies(const Metadata& lhs, const Metadata& rhs, NodePoo
 }
 
 const Metadata& logicalAnd(std::span<const Metadata* const> args, NodePool& pool) {
-    const Metadata* acc = &TRUE;
-    for(const Metadata* node : args){
-        acc = &logicalAnd(*acc, *node, pool);
-        if(acc == &FALSE) break;
-    }
+    if(args.size() <= 1) [[unlikely]] return args.empty() ? TRUE : *args[0];
+    const Metadata* acc = &logicalAnd(*args[0], *args[1], pool);
+    for(size_t i = 2; (acc != &FALSE) && (i < args.size()); i++)
+        acc = &logicalAnd(*acc, *args[i], pool);
     return *acc;
 }
 
 const Metadata& logicalOr(std::span<const Metadata* const> args, NodePool& pool) {
-    const Metadata* acc = &FALSE;
-    for(const Metadata* node : args){
-        acc = &logicalOr(*acc, *node, pool);
-        if(acc == &TRUE) break;
-    }
+    if(args.size() <= 1) [[unlikely]] return args.empty() ? FALSE : *args[0];
+    const Metadata* acc = &logicalOr(*args[0], *args[1], pool);
+    for(size_t i = 2; (acc != &TRUE) && (i < args.size()); i++)
+        acc = &logicalOr(*acc, *args[i], pool);
     return *acc;
 }
 

@@ -12,7 +12,7 @@ namespace Node {
 
 /// Canonical ROBDD Boolean operations.
 /// Every Boolean expression is represented canonically as `FALSE`, `TRUE`,
-/// a bare atom (e.g. a symbol or predicate node), or a `BddNode` (`TypeBinaryDecisionDiagram`).
+/// a bare atom (e.g. a symbol or predicate node), or a `BinaryDecisionDiagramNode`.
 /// Two logically equivalent formulas always produce the exact same node pointer.
 
 const Metadata& logicalNot(const Metadata& arg, NodePool& pool);
