@@ -12,6 +12,7 @@ KiCAS2-Numeric is the numeric and expression-node foundation for the KiCAS2 Comp
 2. **Kernel-Grade Performance**
    - Treat this library as a hot-path CAS kernel: streamline computation, minimize heap allocations, pointer chasing, and branching, and favor cache-friendly data layouts.
    - Leverage `constexpr` static memoisation for common nodes and monotonic arena allocation (`NodePool`) for dynamic nodes.
+   - Carefully consider any intermediate operation memoisation/caching in the CAS: use it when it prevents algorithmic blowup or repeated expensive work (e.g., DAG diamond sharing), but avoid it where direct computation or specialisation is simpler and avoids cache overhead or pollution.
    - Prefer measuring performance-sensitive changes against the `Benchmarks` target in Release builds rather than guessing. The performance of Debug builds is not relevant.
 
 3. **Simplicity & Readability**
