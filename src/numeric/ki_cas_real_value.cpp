@@ -1,4 +1,4 @@
-#include "ki_cas_exact_real.h"
+#include "ki_cas_real_value.h"
 
 #include "ki_cas_big_num_wrapper.h"
 #include "ki_cas_node_floats.h"
@@ -138,11 +138,11 @@ inline void mpqInitSetRatU64(mpq_t rop, uint64_t num, uint64_t den, bool negativ
     mpz_init_set_u64(mpq_denref(rop), den);
 }
 
-constexpr uint32_t tagPair(ExactReal::Tag a, ExactReal::Tag b) noexcept {
+constexpr uint32_t tagPair(RealValue::Tag a, RealValue::Tag b) noexcept {
     return static_cast<uint32_t>(a) * 12U + static_cast<uint32_t>(b);
 }
 
-constexpr uint32_t nodePair(ExactReal::Tag a, Node::Type b) noexcept {
+constexpr uint32_t nodePair(RealValue::Tag a, Node::Type b) noexcept {
     static_assert(Node::TypeIntNativePos == Node::TypeZero + 1 &&
                   Node::TypeIntNativeNeg == Node::TypeZero + 2 &&
                   Node::TypeIntBig       == Node::TypeZero + 3 &&
@@ -161,7 +161,7 @@ constexpr uint32_t nodePair(ExactReal::Tag a, Node::Type b) noexcept {
 // ---------------------------------------------------------------------------
 
 template<bool Neg>
-inline void ExactReal::setU128NonZero(uint64_t hi, uint64_t lo) {
+inline void RealValue::setU128NonZero(uint64_t hi, uint64_t lo) {
     ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
     if(hi == 0ULL){
         setU64NonZero<Neg>(lo);
@@ -171,7 +171,7 @@ inline void ExactReal::setU128NonZero(uint64_t hi, uint64_t lo) {
     }
 }
 
-KICAS_NOINLINE void ExactReal::setRatU128(uint64_t hi, uint64_t lo, uint64_t den, bool negative) {
+KICAS_NOINLINE void RealValue::setRatU128(uint64_t hi, uint64_t lo, uint64_t den, bool negative) {
     ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
     ASSERT(den >= 1);
     if(hi == 0ULL){
@@ -186,7 +186,7 @@ KICAS_NOINLINE void ExactReal::setRatU128(uint64_t hi, uint64_t lo, uint64_t den
 }
 
 template<bool Neg>
-inline void ExactReal::setRatU64Unreduced(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE {
+inline void RealValue::setRatU64Unreduced(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE {
     ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
     ASSERT(den >= 1);
     if(num == 0){
@@ -203,7 +203,7 @@ inline void ExactReal::setRatU64Unreduced(uint64_t num, uint64_t den) NOEXCEPT_I
 }
 
 template<bool Neg>
-void ExactReal::setRatU64(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE {
+void RealValue::setRatU64(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE {
     ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
     ASSERT(den >= 1);
     if(num == 0){
@@ -234,7 +234,7 @@ void ExactReal::setRatU64(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE {
     setRatU64Unreduced<Neg>(num, den);
 }
 
-void ExactReal::reduce() NOEXCEPT_IN_RELEASE {
+void RealValue::reduce() NOEXCEPT_IN_RELEASE {
     switch(tag){
         case Tag::Rat32Pos: setRatU64<false>(s.r32.num, s.r32.den); break;
         case Tag::Rat32Neg: setRatU64<true>(s.r32.num, s.r32.den); break;
@@ -244,7 +244,7 @@ void ExactReal::reduce() NOEXCEPT_IN_RELEASE {
     }
 }
 
-void ExactReal::promoteToBigInt() {
+void RealValue::promoteToBigInt() {
     switch(tag){
         case Tag::Zero:
             mpz_init_set_ui(&s.z, 0);
@@ -283,7 +283,7 @@ void ExactReal::promoteToBigInt() {
     }
 }
 
-void ExactReal::promoteToBigRat() {
+void RealValue::promoteToBigRat() {
     switch(tag){
         case Tag::Zero:
             mpq_init(&s.q);
@@ -343,7 +343,7 @@ void ExactReal::promoteToBigRat() {
     }
 }
 
-KICAS_NOINLINE FloatingPoint ExactReal::convertBigToFloatAndClear() noexcept {
+KICAS_NOINLINE FloatingPoint RealValue::convertBigToFloatAndClear() noexcept {
     if(tag == Tag::BigInt){
         const FloatingPoint v = static_cast<FloatingPoint>(mpz_get_d(&s.z));
         mpz_clear(&s.z);
@@ -354,7 +354,7 @@ KICAS_NOINLINE FloatingPoint ExactReal::convertBigToFloatAndClear() noexcept {
     return v;
 }
 
-FloatingPoint ExactReal::toFloat() const noexcept {
+FloatingPoint RealValue::toFloat() const noexcept {
     switch(tag){
         case Tag::Int32Pos: return static_cast<FloatingPoint>(s.u32);
         case Tag::Int32Neg: return -static_cast<FloatingPoint>(s.u32);
@@ -372,7 +372,7 @@ FloatingPoint ExactReal::toFloat() const noexcept {
     return static_cast<FloatingPoint>(0.0);
 }
 
-FloatingPoint ExactReal::toFloatAndDestroy() noexcept {
+FloatingPoint RealValue::toFloatAndDestroy() noexcept {
     switch(tag){
         case Tag::Int32Pos: return static_cast<FloatingPoint>(s.u32);
         case Tag::Int32Neg: return -static_cast<FloatingPoint>(s.u32);
@@ -394,9 +394,9 @@ FloatingPoint ExactReal::toFloatAndDestroy() noexcept {
 // Factories & unary ops
 // ---------------------------------------------------------------------------
 
-ExactReal ExactReal::fromRational(int64_t num, uint64_t den) {
+RealValue RealValue::fromRational(int64_t num, uint64_t den) {
     ASSERT(den >= 1);
-    ExactReal r;
+    RealValue r;
     if(num > 0){
         r.setRatU64<false>(static_cast<uint64_t>(num), den);
     }else if(num < 0){
@@ -406,9 +406,9 @@ ExactReal ExactReal::fromRational(int64_t num, uint64_t den) {
     return r;
 }
 
-ExactReal ExactReal::fromNode(const Node::Metadata& node) {
+RealValue RealValue::fromNode(const Node::Metadata& node) {
     using namespace Node;
-    ExactReal r;
+    RealValue r;
     switch(node.type){
         case TypeZero:
             break;
@@ -448,7 +448,7 @@ ExactReal ExactReal::fromNode(const Node::Metadata& node) {
     return r;
 }
 
-void ExactReal::negate() noexcept {
+void RealValue::negate() noexcept {
     if(tag < Tag::Zero){
         tag = flipNativeSign(tag);
     }else if(tag == Tag::Float){
@@ -460,7 +460,7 @@ void ExactReal::negate() noexcept {
     }
 }
 
-void ExactReal::invert() {
+void RealValue::invert() {
     ASSERT(!isZero());
     switch(tag){
         case Tag::Int32Pos:
@@ -513,7 +513,7 @@ void ExactReal::invert() {
 // Cold noinline GMP helpers (keeps hot double-dispatch switches frame-free)
 // ---------------------------------------------------------------------------
 
-KICAS_NOINLINE void ExactReal::addU64ToBig(uint64_t mag, bool negative) {
+KICAS_NOINLINE void RealValue::addU64ToBig(uint64_t mag, bool negative) {
     if(tag == Tag::BigInt){
         mpz_t tmp;
         mpzInitSetSignedU64(tmp, mag, negative);
@@ -529,7 +529,7 @@ KICAS_NOINLINE void ExactReal::addU64ToBig(uint64_t mag, bool negative) {
     mpq_clear(tmp);
 }
 
-KICAS_NOINLINE void ExactReal::addRatU64ToBig(uint64_t num, uint64_t den, bool negative) {
+KICAS_NOINLINE void RealValue::addRatU64ToBig(uint64_t num, uint64_t den, bool negative) {
     if(tag == Tag::BigInt){
         const __mpz_struct old_z = s.z;
         s.q._mp_num = old_z;
@@ -562,7 +562,7 @@ KICAS_NOINLINE void ExactReal::addRatU64ToBig(uint64_t num, uint64_t den, bool n
     mpq_clear(tmp);
 }
 
-KICAS_NOINLINE void ExactReal::subBigIntFromRat(const __mpz_struct& rhs) {
+KICAS_NOINLINE void RealValue::subBigIntFromRat(const __mpz_struct& rhs) {
     promoteToBigRat();
     mpq_t tmp;
     mpz_init_set(mpq_numref(tmp), &rhs);
@@ -571,7 +571,7 @@ KICAS_NOINLINE void ExactReal::subBigIntFromRat(const __mpz_struct& rhs) {
     mpq_clear(tmp);
 }
 
-KICAS_NOINLINE void ExactReal::mulU64ToBig(uint64_t mag, bool negative) {
+KICAS_NOINLINE void RealValue::mulU64ToBig(uint64_t mag, bool negative) {
     if(tag == Tag::BigInt){
         mpz_t tmp;
         mpzInitSetSignedU64(tmp, mag, negative);
@@ -587,7 +587,7 @@ KICAS_NOINLINE void ExactReal::mulU64ToBig(uint64_t mag, bool negative) {
     mpq_clear(tmp);
 }
 
-KICAS_NOINLINE void ExactReal::mulRatU64ToBig(uint64_t num, uint64_t den, bool negative) {
+KICAS_NOINLINE void RealValue::mulRatU64ToBig(uint64_t num, uint64_t den, bool negative) {
     promoteToBigRat();
     mpq_t tmp;
     mpqInitSetRatU64(tmp, num, den, negative);
@@ -601,7 +601,7 @@ KICAS_NOINLINE void ExactReal::mulRatU64ToBig(uint64_t num, uint64_t den, bool n
 // ---------------------------------------------------------------------------
 
 template<bool RhsNeg>
-void ExactReal::addU64(uint64_t mag) {
+void RealValue::addU64(uint64_t mag) {
     ASSERT(mag != 0);
     constexpr Tag same_i64 = RhsNeg ? Tag::Int64Neg : Tag::Int64Pos;
     constexpr Tag same_r32 = RhsNeg ? Tag::Rat32Neg : Tag::Rat32Pos;
@@ -663,7 +663,7 @@ void ExactReal::addU64(uint64_t mag) {
 }
 
 template<bool RhsNeg>
-void ExactReal::addRat32(uint32_t num, uint32_t den) {
+void RealValue::addRat32(uint32_t num, uint32_t den) {
     ASSERT(num >= 1 && den >= 1);
     constexpr Tag same_i32 = RhsNeg ? Tag::Int32Neg : Tag::Int32Pos;
     constexpr Tag opp_i32  = RhsNeg ? Tag::Int32Pos : Tag::Int32Neg;
@@ -754,7 +754,7 @@ void ExactReal::addRat32(uint32_t num, uint32_t den) {
 }
 
 template<bool RhsNeg>
-void ExactReal::addRat64(uint64_t num, uint64_t den) {
+void RealValue::addRat64(uint64_t num, uint64_t den) {
     ASSERT(num >= 1 && den >= 1);
     constexpr Tag same_i32 = RhsNeg ? Tag::Int32Neg : Tag::Int32Pos;
     constexpr Tag opp_i32  = RhsNeg ? Tag::Int32Pos : Tag::Int32Neg;
@@ -891,7 +891,7 @@ void ExactReal::addRat64(uint64_t num, uint64_t den) {
     }
 }
 
-void ExactReal::addBigInt(const __mpz_struct& rhs) {
+void RealValue::addBigInt(const __mpz_struct& rhs) {
     if(tag == Tag::Float){
         s.fp += static_cast<FloatingPoint>(mpz_get_d(&rhs));
         return;
@@ -910,7 +910,7 @@ void ExactReal::addBigInt(const __mpz_struct& rhs) {
     mpq_clear(tmp);
 }
 
-void ExactReal::addBigRat(const __mpq_struct& rhs) {
+void RealValue::addBigRat(const __mpq_struct& rhs) {
     if(tag == Tag::Float){
         s.fp += static_cast<FloatingPoint>(mpq_get_d(&rhs));
         return;
@@ -920,10 +920,10 @@ void ExactReal::addBigRat(const __mpq_struct& rhs) {
 }
 
 // ---------------------------------------------------------------------------
-// ExactReal::add / ExactReal::sub (11 x 11 single-switch double dispatch)
+// RealValue::add / RealValue::sub (12 x 12 single-switch double dispatch)
 // ---------------------------------------------------------------------------
 
-void ExactReal::add(const ExactReal& rhs) {
+void RealValue::add(const RealValue& rhs) {
     switch(tagPair(tag, rhs.tag)){
         // ---- Zero rhs ----
         case tagPair(Tag::Int32Pos, Tag::Zero):
@@ -1162,7 +1162,7 @@ void ExactReal::add(const ExactReal& rhs) {
     }
 }
 
-void ExactReal::sub(const ExactReal& rhs) {
+void RealValue::sub(const RealValue& rhs) {
     switch(rhs.tag){
         case Tag::Zero:     return;
         case Tag::Int32Pos: addU64<true>(rhs.s.u32); return;
@@ -1204,7 +1204,7 @@ void ExactReal::sub(const ExactReal& rhs) {
 // ---------------------------------------------------------------------------
 
 template<bool RhsNeg>
-void ExactReal::mulU64Mag(uint64_t mag) {
+void RealValue::mulU64Mag(uint64_t mag) {
     ASSERT(mag != 0);
     if(tag == Tag::Zero) return;
     if(mag == 1){
@@ -1301,7 +1301,7 @@ void ExactReal::mulU64Mag(uint64_t mag) {
 }
 
 template<bool RhsNeg>
-void ExactReal::mulRat32(uint32_t num, uint32_t den) {
+void RealValue::mulRat32(uint32_t num, uint32_t den) {
     ASSERT(num >= 1 && den >= 1);
     constexpr Tag same_i32 = RhsNeg ? Tag::Int32Neg : Tag::Int32Pos;
     constexpr Tag opp_i32  = RhsNeg ? Tag::Int32Pos : Tag::Int32Neg;
@@ -1352,7 +1352,7 @@ void ExactReal::mulRat32(uint32_t num, uint32_t den) {
 }
 
 template<bool RhsNeg>
-void ExactReal::mulRat64(uint64_t num, uint64_t den) {
+void RealValue::mulRat64(uint64_t num, uint64_t den) {
     ASSERT(num >= 1 && den >= 1);
     constexpr Tag same_i32 = RhsNeg ? Tag::Int32Neg : Tag::Int32Pos;
     constexpr Tag opp_i32  = RhsNeg ? Tag::Int32Pos : Tag::Int32Neg;
@@ -1452,7 +1452,7 @@ void ExactReal::mulRat64(uint64_t num, uint64_t den) {
     }
 }
 
-void ExactReal::mulBigInt(const __mpz_struct& rhs) {
+void RealValue::mulBigInt(const __mpz_struct& rhs) {
     if(tag == Tag::Float){
         if(mpz_sgn(&rhs) == 0){
             if(std::isfinite(s.fp)) setZero();
@@ -1482,7 +1482,7 @@ void ExactReal::mulBigInt(const __mpz_struct& rhs) {
     mpq_clear(tmp);
 }
 
-void ExactReal::mulBigRat(const __mpq_struct& rhs) {
+void RealValue::mulBigRat(const __mpq_struct& rhs) {
     if(tag == Tag::Float){
         if(mpq_sgn(&rhs) == 0){
             if(std::isfinite(s.fp)) setZero();
@@ -1502,7 +1502,7 @@ void ExactReal::mulBigRat(const __mpq_struct& rhs) {
     mpq_mul(&s.q, &s.q, &rhs);
 }
 
-void ExactReal::mul(const ExactReal& rhs) {
+void RealValue::mul(const RealValue& rhs) {
     switch(tagPair(tag, rhs.tag)){
         case tagPair(Tag::Zero, Tag::Int32Pos):
         case tagPair(Tag::Zero, Tag::Int32Neg):
@@ -1639,7 +1639,7 @@ void ExactReal::mul(const ExactReal& rhs) {
     }
 }
 
-void ExactReal::div(const ExactReal& rhs) {
+void RealValue::div(const RealValue& rhs) {
     if(tag == Tag::Float || rhs.tag == Tag::Float){
         s.fp = toFloatAndDestroy() / rhs.toFloat();
         tag = Tag::Float;
@@ -1702,7 +1702,7 @@ void ExactReal::div(const ExactReal& rhs) {
 // ---------------------------------------------------------------------------
 
 template<bool LhsNeg>
-KICAS_FORCEINLINE void ExactReal::addRat32NodeSame(const Node::Metadata& node) {
+KICAS_FORCEINLINE void RealValue::addRat32NodeSame(const Node::Metadata& node) {
     const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
     if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
         const Rat32Data a = s.r32;
@@ -1733,7 +1733,7 @@ KICAS_FORCEINLINE void ExactReal::addRat32NodeSame(const Node::Metadata& node) {
 }
 
 template<bool LhsNeg>
-KICAS_FORCEINLINE void ExactReal::addRat32NodeOpp(const Node::Metadata& node) {
+KICAS_FORCEINLINE void RealValue::addRat32NodeOpp(const Node::Metadata& node) {
     constexpr Tag opp_r32 = LhsNeg ? Tag::Rat32Pos : Tag::Rat32Neg;
     const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
     if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
@@ -1766,7 +1766,7 @@ KICAS_FORCEINLINE void ExactReal::addRat32NodeOpp(const Node::Metadata& node) {
 }
 
 template<bool LhsNeg>
-KICAS_FORCEINLINE void ExactReal::addRat32IntNodeSame(uint64_t mag) {
+KICAS_FORCEINLINE void RealValue::addRat32IntNodeSame(uint64_t mag) {
     const Rat32Data r = s.r32;
     if(mag <= UINT32_MAX) [[likely]] {
         const uint64_t p = mag * r.den;
@@ -1785,7 +1785,7 @@ KICAS_FORCEINLINE void ExactReal::addRat32IntNodeSame(uint64_t mag) {
 }
 
 template<bool LhsNeg>
-KICAS_FORCEINLINE void ExactReal::addRat32IntNodeOpp(uint64_t mag) {
+KICAS_FORCEINLINE void RealValue::addRat32IntNodeOpp(uint64_t mag) {
     constexpr Tag opp_r32 = LhsNeg ? Tag::Rat32Pos : Tag::Rat32Neg;
     const Rat32Data r = s.r32;
     if(mag <= UINT32_MAX) [[likely]] {
@@ -1806,7 +1806,7 @@ KICAS_FORCEINLINE void ExactReal::addRat32IntNodeOpp(uint64_t mag) {
 }
 
 template<bool LhsNeg>
-KICAS_FORCEINLINE void ExactReal::addRat64IntNodeSame(uint64_t mag) {
+KICAS_FORCEINLINE void RealValue::addRat64IntNodeSame(uint64_t mag) {
     const Rat64Data r = s.r64;
     const U128 p = mulU64(mag, r.den);
     const uint64_t lo = p.lo + r.num;
@@ -1816,7 +1816,7 @@ KICAS_FORCEINLINE void ExactReal::addRat64IntNodeSame(uint64_t mag) {
 }
 
 template<bool LhsNeg>
-KICAS_FORCEINLINE void ExactReal::addRat64IntNodeOpp(uint64_t mag) {
+KICAS_FORCEINLINE void RealValue::addRat64IntNodeOpp(uint64_t mag) {
     constexpr Tag opp_r64 = LhsNeg ? Tag::Rat64Pos : Tag::Rat64Neg;
     const Rat64Data r = s.r64;
     const U128 p = mulU64(mag, r.den);
@@ -1833,7 +1833,7 @@ KICAS_FORCEINLINE void ExactReal::addRat64IntNodeOpp(uint64_t mag) {
 }
 
 template<bool LhsNeg>
-KICAS_FORCEINLINE void ExactReal::addRat64NodeSame(const Node::Metadata& node) {
+KICAS_FORCEINLINE void RealValue::addRat64NodeSame(const Node::Metadata& node) {
     const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
     const Rat64Data a = s.r64;
     if(a.den == p.den){
@@ -1846,7 +1846,7 @@ KICAS_FORCEINLINE void ExactReal::addRat64NodeSame(const Node::Metadata& node) {
 }
 
 template<bool LhsNeg>
-KICAS_FORCEINLINE void ExactReal::addRat64NodeOpp(const Node::Metadata& node) {
+KICAS_FORCEINLINE void RealValue::addRat64NodeOpp(const Node::Metadata& node) {
     constexpr Tag opp_r64 = LhsNeg ? Tag::Rat64Pos : Tag::Rat64Neg;
     const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
     const Rat64Data a = s.r64;
@@ -1860,7 +1860,7 @@ KICAS_FORCEINLINE void ExactReal::addRat64NodeOpp(const Node::Metadata& node) {
 }
 
 template<bool ResNeg, bool RhsNeg>
-KICAS_FORCEINLINE void ExactReal::mulRat32Node(const Node::Metadata& node) {
+KICAS_FORCEINLINE void RealValue::mulRat32Node(const Node::Metadata& node) {
     const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
     if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
         const uint64_t n = static_cast<uint64_t>(s.r32.num) * p.num;
@@ -1877,7 +1877,7 @@ KICAS_FORCEINLINE void ExactReal::mulRat32Node(const Node::Metadata& node) {
 }
 
 template<bool ResNeg, bool RhsNeg>
-KICAS_FORCEINLINE void ExactReal::mulInt32RatNode(const Node::Metadata& node) {
+KICAS_FORCEINLINE void RealValue::mulInt32RatNode(const Node::Metadata& node) {
     const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
     if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
         const uint64_t n = static_cast<uint64_t>(s.u32) * p.num;
@@ -1893,10 +1893,10 @@ KICAS_FORCEINLINE void ExactReal::mulInt32RatNode(const Node::Metadata& node) {
 }
 
 // ---------------------------------------------------------------------------
-// Direct Node Folding (11 x 7 single-switch dense double dispatch, 100% static sign)
+// Direct Node Folding (12 x 8 single-switch dense double dispatch, 100% static sign)
 // ---------------------------------------------------------------------------
 
-void ExactReal::addNodeSlow(const Node::Metadata& node) {
+void RealValue::addNodeSlow(const Node::Metadata& node) {
     using namespace Node;
     ASSERT(static_cast<uint32_t>(node.type) - static_cast<uint32_t>(TypeZero) <= 7U);
 
@@ -2105,7 +2105,7 @@ void ExactReal::addNodeSlow(const Node::Metadata& node) {
     }
 }
 
-void ExactReal::mulNodeSlow(const Node::Metadata& node) {
+void RealValue::mulNodeSlow(const Node::Metadata& node) {
     using namespace Node;
     ASSERT(static_cast<uint32_t>(node.type) - static_cast<uint32_t>(TypeZero) <= 7U);
 
@@ -2242,7 +2242,7 @@ void ExactReal::mulNodeSlow(const Node::Metadata& node) {
     }
 }
 
-KICAS_NOINLINE void ExactReal::addFloatNode(const Node::Metadata& node) {
+KICAS_NOINLINE void RealValue::addFloatNode(const Node::Metadata& node) {
     using namespace Node;
     if(node.type == TypeFloat){
         const FloatingPoint d = FloatNode::downcast(node).payload;
@@ -2271,7 +2271,7 @@ KICAS_NOINLINE void ExactReal::addFloatNode(const Node::Metadata& node) {
     }
 }
 
-KICAS_NOINLINE void ExactReal::mulFloatNode(const Node::Metadata& node) {
+KICAS_NOINLINE void RealValue::mulFloatNode(const Node::Metadata& node) {
     using namespace Node;
     if(node.type == TypeFloat){
         const FloatingPoint d = FloatNode::downcast(node).payload;
@@ -2313,7 +2313,7 @@ KICAS_NOINLINE void ExactReal::mulFloatNode(const Node::Metadata& node) {
 // Canonicalisation into NodePool
 // ---------------------------------------------------------------------------
 
-const Node::Metadata& ExactReal::memoise(Node::NodePool& pool) {
+const Node::Metadata& RealValue::memoise(Node::NodePool& pool) {
     using namespace Node;
 
     switch(tag){

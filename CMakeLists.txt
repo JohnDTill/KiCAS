@@ -49,8 +49,6 @@ set(SRC_FILES
     ${SRC}/node/ki_cas_node_unary_pool.h
     ${SRC}/numeric/ki_cas_big_num_wrapper.cpp
     ${INC}/numeric/ki_cas_big_num_wrapper.h
-    ${SRC}/numeric/ki_cas_exact_real.cpp
-    ${INC}/numeric/ki_cas_exact_real.h
     ${SRC}/numeric/ki_cas_integer_factor.cpp
     ${INC}/numeric/ki_cas_integer_factor.h
     ${SRC}/numeric/ki_cas_native_float.cpp
@@ -60,6 +58,8 @@ set(SRC_FILES
     ${SRC}/numeric/ki_cas_native_powers_of_ten.h
     ${SRC}/numeric/ki_cas_native_rational.cpp
     ${INC}/numeric/ki_cas_native_rational.h
+    ${SRC}/numeric/ki_cas_real_value.cpp
+    ${INC}/numeric/ki_cas_real_value.h
     ${SRC}/printing/ki_cas_printer.cpp
     ${INC}/printing/ki_cas_printer.h
     ${SRC}/symbolic/ki_cas_boolean_algebra.cpp
@@ -151,7 +151,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/unittest/test_node_nary.cpp
         test/unittest/test_printer.cpp
         test/unittest/test_boolean_algebra.cpp
-        test/unittest/test_exact_real.cpp
+        test/unittest/test_real_value.cpp
     )
     target_compile_definitions(Tests PRIVATE TEST_BUILD)
     if(CONFIRM_32BIT)
@@ -175,7 +175,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/benchmark/unit_benchmark/benchmark_node_nary.cpp
         test/benchmark/unit_benchmark/benchmark_printer.cpp
         test/benchmark/unit_benchmark/benchmark_boolean_algebra.cpp
-        test/benchmark/unit_benchmark/benchmark_exact_real.cpp
+        test/benchmark/unit_benchmark/benchmark_real_value.cpp
     )
     target_compile_definitions(Benchmarks PRIVATE TEST_BUILD)
     set_property(TARGET Benchmarks PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)

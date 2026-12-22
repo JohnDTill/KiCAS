@@ -1,5 +1,5 @@
-#ifndef KI_CAS_EXACT_REAL_H
-#define KI_CAS_EXACT_REAL_H
+#ifndef KI_CAS_REAL_VALUE_H
+#define KI_CAS_REAL_VALUE_H
 
 #include "ki_cas_native_float.h"
 #include "ki_cas_node_integers.h"
@@ -13,10 +13,11 @@
 
 namespace KiCAS2 {
 
-/// Mutable, stack-friendly exact real number accumulator with an 11-state sign-in-tag ladder:
+/// Mutable, stack-friendly real number accumulator with a 12-state sign-in-tag ladder:
 ///   Zero
 ///   Int32Pos / Int32Neg -> Int64Pos / Int64Neg -> BigInt (__mpz_struct)
 ///   Rat32Pos / Rat32Neg -> Rat64Pos / Rat64Neg -> BigRat (__mpq_struct)
+///   Float (FloatingPoint, absorbing / sticky)
 ///
 /// Design:
 /// - `Tag::Zero` is its own tag, so all nonzero native tiers are strictly positive magnitudes
@@ -27,10 +28,10 @@ namespace KiCAS2 {
 /// - **Delayed normalisation:** `Rat32*` and `Rat64*` accumulate unreduced (`num >= 1, den >= 1`),
 ///   deferring `std::gcd` until a tier boundary would overflow, `reduce()` is called, or
 ///   `memoise(pool)` canonicalises the final result.
-/// - `__mpz_struct` and `__mpq_struct` live directly in the union (no second-level heap wrapper).
-/// - Single-switch dense double dispatch (`11 x 11` for `ExactReal`, `11 x 7` for `Node::Metadata`)
-///   with cold GMP paths hoisted into `noinline` helpers.
-class ExactReal {
+/// - `__mpz_struct`, `__mpq_struct`, and `FloatingPoint` live directly in the union.
+/// - Single-switch dense double dispatch (`12 x 12` for `RealValue`, `12 x 8` for `Node::Metadata`)
+///   with cold GMP and Float paths hoisted into `noinline` helpers.
+class RealValue {
 public:
     enum class Tag : uint8_t {
         Int32Pos = 0,
@@ -169,9 +170,9 @@ private:
     void mulFloatNode(const Node::Metadata& node);
 
 public:
-    constexpr ExactReal() noexcept = default;
+    constexpr RealValue() noexcept = default;
 
-    explicit ExactReal(int32_t v) noexcept {
+    explicit RealValue(int32_t v) noexcept {
         if(v > 0){
             s.u32 = static_cast<uint32_t>(v);
             tag = Tag::Int32Pos;
@@ -183,14 +184,14 @@ public:
         }
     }
 
-    explicit ExactReal(int64_t v) NOEXCEPT_IN_RELEASE { setSignedI64(v); }
+    explicit RealValue(int64_t v) NOEXCEPT_IN_RELEASE { setSignedI64(v); }
 
-    explicit ExactReal(FloatingPoint v) noexcept {
+    explicit RealValue(FloatingPoint v) noexcept {
         s.fp = v;
         tag = Tag::Float;
     }
 
-    ExactReal(ExactReal&& other) noexcept : tag(other.tag) {
+    RealValue(RealValue&& other) noexcept : tag(other.tag) {
         switch(tag){
             case Tag::Int32Pos:
             case Tag::Int32Neg: s.u32 = other.s.u32; break;
@@ -208,7 +209,7 @@ public:
         other.setZero();
     }
 
-    ExactReal& operator=(ExactReal&& other) noexcept {
+    RealValue& operator=(RealValue&& other) noexcept {
         if(this != &other){
             destroyBig();
             tag = other.tag;
@@ -231,13 +232,13 @@ public:
         return *this;
     }
 
-    ExactReal(const ExactReal&) = delete;
-    ExactReal& operator=(const ExactReal&) = delete;
+    RealValue(const RealValue&) = delete;
+    RealValue& operator=(const RealValue&) = delete;
 
-    ~ExactReal() noexcept { destroyBig(); }
+    ~RealValue() noexcept { destroyBig(); }
 
-    static ExactReal fromRational(int64_t num, uint64_t den);
-    static ExactReal fromNode(const Node::Metadata& node);
+    static RealValue fromRational(int64_t num, uint64_t den);
+    static RealValue fromNode(const Node::Metadata& node);
 
     Tag getTag() const noexcept { return tag; }
 
@@ -310,15 +311,15 @@ public:
     void negate() noexcept;
     void invert();
 
-    void add(const ExactReal& rhs);
-    void sub(const ExactReal& rhs);
-    void mul(const ExactReal& rhs);
-    void div(const ExactReal& rhs);
+    void add(const RealValue& rhs);
+    void sub(const RealValue& rhs);
+    void mul(const RealValue& rhs);
+    void div(const RealValue& rhs);
 
-    ExactReal& operator+=(const ExactReal& rhs) { add(rhs); return *this; }
-    ExactReal& operator-=(const ExactReal& rhs) { sub(rhs); return *this; }
-    ExactReal& operator*=(const ExactReal& rhs) { mul(rhs); return *this; }
-    ExactReal& operator/=(const ExactReal& rhs) { div(rhs); return *this; }
+    RealValue& operator+=(const RealValue& rhs) { add(rhs); return *this; }
+    RealValue& operator-=(const RealValue& rhs) { sub(rhs); return *this; }
+    RealValue& operator*=(const RealValue& rhs) { mul(rhs); return *this; }
+    RealValue& operator/=(const RealValue& rhs) { div(rhs); return *this; }
 
     /// Single-switch direct node folding (inline Int32 fast path + out-of-line slow path).
     void addNode(const Node::Metadata& node) {
@@ -376,4 +377,4 @@ public:
 
 }  // namespace KiCAS2
 
-#endif  // #ifndef KI_CAS_EXACT_REAL_H
+#endif  // #ifndef KI_CAS_REAL_VALUE_H

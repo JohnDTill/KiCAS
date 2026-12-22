@@ -1,8 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/benchmark/catch_benchmark.hpp>
 
+#include "ki_cas_real_value.h"
+
 #include "ki_cas_big_num_wrapper.h"
-#include "ki_cas_exact_real.h"
 #include "ki_cas_integer_factor.h"
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_pool.h"
@@ -144,15 +145,15 @@ void fmpqMulNode(fmpq_t acc, const Metadata& node) {
 
 }  // namespace
 
-TEST_CASE("ExactReal Benchmarks") {
+TEST_CASE("RealValue Benchmarks") {
     SECTION("Fold 200 Int32 nodes (addNode)") {
         NodePool pool;
         std::vector<const Metadata*> nodes;
         for(uint64_t i = 1; i <= 200; ++i)
             nodes.push_back(&Integer::memoiseIntPositive(i, pool).metadata);
 
-        BENCHMARK("ExactReal: addNode x200 Int32") {
-            ExactReal acc(0);
+        BENCHMARK("RealValue: addNode x200 Int32") {
+            RealValue acc(0);
             for(const Metadata* n : nodes) acc.addNode(*n);
             return acc.isZero();
         };
@@ -173,8 +174,8 @@ TEST_CASE("ExactReal Benchmarks") {
         for(uint64_t i = 1; i <= 100; ++i)
             nodes.push_back(&Rational::memoiseRationalPositive(NativeRational(i, 6), pool));
 
-        BENCHMARK("ExactReal: addNode x100 Rat32 (den=6)") {
-            ExactReal acc(0);
+        BENCHMARK("RealValue: addNode x100 Rat32 (den=6)") {
+            RealValue acc(0);
             for(const Metadata* n : nodes) acc.addNode(*n);
             acc.reduce();
             return acc.isZero();
@@ -194,8 +195,8 @@ TEST_CASE("ExactReal Benchmarks") {
         for(uint64_t d : coprime_dens)
             coprime_nodes.push_back(&Rational::memoiseRationalPositive(NativeRational(1, d), pool));
 
-        BENCHMARK("ExactReal: addNode x8 coprime Rat32 (1/2..1/19)") {
-            ExactReal acc(0);
+        BENCHMARK("RealValue: addNode x8 coprime Rat32 (1/2..1/19)") {
+            RealValue acc(0);
             for(const Metadata* n : coprime_nodes) acc.addNode(*n);
             acc.reduce();
             return acc.isZero();
@@ -214,8 +215,8 @@ TEST_CASE("ExactReal Benchmarks") {
         for(uint64_t i = 1; i <= 12; ++i)
             mul_nodes.push_back(&Rational::memoiseRationalPositive(NativeRational(i, i + 1), pool));
 
-        BENCHMARK("ExactReal: mulNode x12 telescoping Rat32") {
-            ExactReal acc(1);
+        BENCHMARK("RealValue: mulNode x12 telescoping Rat32") {
+            RealValue acc(1);
             for(const Metadata* n : mul_nodes) acc.mulNode(*n);
             acc.reduce();
             return acc.isZero();
@@ -236,8 +237,8 @@ TEST_CASE("ExactReal Benchmarks") {
         NodePool pool;
         const Metadata& big64 = Integer::memoiseIntPositive(1000000000000ULL, pool);
 
-        BENCHMARK("ExactReal: addNode x50 Int64") {
-            ExactReal acc(0);
+        BENCHMARK("RealValue: addNode x50 Int64") {
+            RealValue acc(0);
             for(int i = 0; i < 50; ++i) acc.addNode(big64);
             return acc.isZero();
         };
@@ -260,8 +261,8 @@ TEST_CASE("ExactReal Benchmarks") {
                 : Rational::memoiseRationalNegative(NativeRational(num, den), pool)));
         }
 
-        BENCHMARK("ExactReal: addNode x50 Rat64 (alternating sign)") {
-            ExactReal acc(0);
+        BENCHMARK("RealValue: addNode x50 Rat64 (alternating sign)") {
+            RealValue acc(0);
             for(const Metadata* n : rat64_nodes) acc.addNode(*n);
             acc.reduce();
             return acc.isZero();
@@ -278,8 +279,8 @@ TEST_CASE("ExactReal Benchmarks") {
 
         const Metadata& pos_i64 = Integer::memoiseIntPositive(1500000000ULL, pool);
         const Metadata& neg_i64 = Integer::memoiseIntNegative(1500000000ULL, pool);
-        BENCHMARK("ExactReal: addNode x50 Rat64 + Int64 (alternating sign)") {
-            ExactReal acc = ExactReal::fromRational(5000000000LL, 5000000001ULL);
+        BENCHMARK("RealValue: addNode x50 Rat64 + Int64 (alternating sign)") {
+            RealValue acc = RealValue::fromRational(5000000000LL, 5000000001ULL);
             for(int i = 0; i < 50; ++i) acc.addNode((i & 1) ? neg_i64 : pos_i64);
             acc.reduce();
             return acc.isZero();
@@ -296,10 +297,10 @@ TEST_CASE("ExactReal Benchmarks") {
             return z;
         };
 
-        BENCHMARK("ExactReal: Int64 -> BigInt -> BigRat widening") {
-            ExactReal acc(INT64_MAX);
-            acc *= ExactReal(INT64_MAX);
-            acc += ExactReal::fromRational(1, 3);
+        BENCHMARK("RealValue: Int64 -> BigInt -> BigRat widening") {
+            RealValue acc(INT64_MAX);
+            acc *= RealValue(INT64_MAX);
+            acc += RealValue::fromRational(1, 3);
             return acc.isZero();
         };
 

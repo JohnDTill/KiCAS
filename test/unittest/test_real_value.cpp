@@ -1,7 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "ki_cas_real_value.h"
+
 #include "ki_cas_big_num_wrapper.h"
-#include "ki_cas_exact_real.h"
 #include "ki_cas_integer_factor.h"
 #include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
@@ -85,31 +86,31 @@ TEST_CASE("Integer Factorisation") {
     }
 }
 
-TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
+TEST_CASE("RealValue - Widening Ladder and Arithmetic") {
     SECTION("Int32 -> Int64 -> BigInt widening and cancellation") {
         NodePool pool;
 
-        ExactReal x(static_cast<int64_t>(UINT32_MAX));
-        REQUIRE(x.getTag() == ExactReal::Tag::Int32Pos);
+        RealValue x(static_cast<int64_t>(UINT32_MAX));
+        REQUIRE(x.getTag() == RealValue::Tag::Int32Pos);
 
-        x += ExactReal(1);
-        REQUIRE(x.getTag() == ExactReal::Tag::Int64Pos);
+        x += RealValue(1);
+        REQUIRE(x.getTag() == RealValue::Tag::Int64Pos);
         REQUIRE(nodeStr(x.memoise(pool)) == "4294967296");
 
-        x -= ExactReal(1);
-        REQUIRE(x.getTag() == ExactReal::Tag::Int32Pos);
+        x -= RealValue(1);
+        REQUIRE(x.getTag() == RealValue::Tag::Int32Pos);
         REQUIRE(nodeStr(x.memoise(pool)) == "4294967295");
 
-        ExactReal big = ExactReal::fromNode(Integer::memoiseIntPositive(UINT64_MAX, pool));
-        REQUIRE(big.getTag() == ExactReal::Tag::Int64Pos);
-        big += ExactReal(1);
-        REQUIRE(big.getTag() == ExactReal::Tag::BigInt);
+        RealValue big = RealValue::fromNode(Integer::memoiseIntPositive(UINT64_MAX, pool));
+        REQUIRE(big.getTag() == RealValue::Tag::Int64Pos);
+        big += RealValue(1);
+        REQUIRE(big.getTag() == RealValue::Tag::BigInt);
         REQUIRE(nodeStr(big.memoise(pool)) == "18446744073709551616");
 
         // 64x64 -> 128-bit -> BigInt
-        ExactReal prod(INT64_MAX);
-        prod *= ExactReal(INT64_MAX);
-        REQUIRE(prod.getTag() == ExactReal::Tag::BigInt);
+        RealValue prod(INT64_MAX);
+        prod *= RealValue(INT64_MAX);
+        REQUIRE(prod.getTag() == RealValue::Tag::BigInt);
         REQUIRE(nodeStr(prod.memoise(pool)) == "85070591730234615847396907784232501249");
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
@@ -117,35 +118,35 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
     SECTION("Rat32 overflow-free 64-bit arithmetic and boundary widening") {
         NodePool pool;
 
-        ExactReal a = ExactReal::fromRational(1, 2);
-        ExactReal b = ExactReal::fromRational(1, 3);
-        REQUIRE(a.getTag() == ExactReal::Tag::Rat32Pos);
+        RealValue a = RealValue::fromRational(1, 2);
+        RealValue b = RealValue::fromRational(1, 3);
+        REQUIRE(a.getTag() == RealValue::Tag::Rat32Pos);
         a += b;
-        REQUIRE(a.getTag() == ExactReal::Tag::Rat32Pos);
+        REQUIRE(a.getTag() == RealValue::Tag::Rat32Pos);
         REQUIRE(a.memoise(pool) == Rational::getStaticMemoisedPositive(5, 6));
 
         // Rat32 + Rat32 -> 1 (delayed normalisation: isOne() is true immediately, reduce() demotes to Int32Pos)
-        a += ExactReal::fromRational(1, 6);
+        a += RealValue::fromRational(1, 6);
         REQUIRE(a.isOne());
         REQUIRE(a.isInteger());
         a.reduce();
-        REQUIRE(a.getTag() == ExactReal::Tag::Int32Pos);
+        REQUIRE(a.getTag() == RealValue::Tag::Int32Pos);
         REQUIRE(a.isOne());
 
         // Rat32 + Int32 (coprime fast path)
-        ExactReal c = ExactReal::fromRational(2, 5);
-        c += ExactReal(3);
-        REQUIRE(c.getTag() == ExactReal::Tag::Rat32Pos);
+        RealValue c = RealValue::fromRational(2, 5);
+        c += RealValue(3);
+        REQUIRE(c.getTag() == RealValue::Tag::Rat32Pos);
         REQUIRE(c.memoise(pool) == Rational::getStaticMemoisedPositive(17, 5));
 
         // Rat32 boundary: (2^31 - 1)/(2^31 - 2) + (2^31 - 1)/(2^31 - 3)
         constexpr int32_t m = INT32_MAX;
-        ExactReal r1 = ExactReal::fromRational(m, static_cast<uint64_t>(m - 1));
-        ExactReal r2 = ExactReal::fromRational(m, static_cast<uint64_t>(m - 2));
-        REQUIRE(r1.getTag() == ExactReal::Tag::Rat32Pos);
-        REQUIRE(r2.getTag() == ExactReal::Tag::Rat32Pos);
+        RealValue r1 = RealValue::fromRational(m, static_cast<uint64_t>(m - 1));
+        RealValue r2 = RealValue::fromRational(m, static_cast<uint64_t>(m - 2));
+        REQUIRE(r1.getTag() == RealValue::Tag::Rat32Pos);
+        REQUIRE(r2.getTag() == RealValue::Tag::Rat32Pos);
         r1 += r2;
-        REQUIRE(r1.getTag() == ExactReal::Tag::Rat64Pos);
+        REQUIRE(r1.getTag() == RealValue::Tag::Rat64Pos);
         // Verify exactness against GMP
         mpq_t q1, q2;
         mpq_init(q1); mpq_init(q2);
@@ -161,18 +162,18 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
     SECTION("Rat64 -> BigRat promotion and BigInt + Rat32 in-place promotion") {
         NodePool pool;
 
-        ExactReal big_int(INT64_MAX);
-        big_int *= ExactReal(4);
-        REQUIRE(big_int.getTag() == ExactReal::Tag::BigInt);
+        RealValue big_int(INT64_MAX);
+        big_int *= RealValue(4);
+        REQUIRE(big_int.getTag() == RealValue::Tag::BigInt);
 
         // BigInt + Rat32 promotes in-place to BigRat
-        big_int += ExactReal::fromRational(1, 3);
-        REQUIRE(big_int.getTag() == ExactReal::Tag::BigRat);
+        big_int += RealValue::fromRational(1, 3);
+        REQUIRE(big_int.getTag() == RealValue::Tag::BigRat);
 
         // Subtract back to 0 -> memoises to TypeZero!
-        ExactReal big_copy(INT64_MAX);
-        big_copy *= ExactReal(4);
-        big_copy += ExactReal::fromRational(1, 3);
+        RealValue big_copy(INT64_MAX);
+        big_copy *= RealValue(4);
+        big_copy += RealValue::fromRational(1, 3);
         big_int -= big_copy;
         REQUIRE(big_int.isZero());
         REQUIRE(big_int.memoise(pool) == Integer::getStaticMemoisedPositive(0));
@@ -182,8 +183,8 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
     SECTION("Division, inversion, and negation") {
         NodePool pool;
 
-        ExactReal x(6);
-        x /= ExactReal(4);
+        RealValue x(6);
+        x /= RealValue(4);
         REQUIRE(x.memoise(pool) == Rational::getStaticMemoisedPositive(3, 2));
 
         x.invert();
@@ -202,7 +203,7 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
         const Metadata& r1 = Rational::getStaticMemoisedPositive(1, 3);
         const Metadata& r2 = Rational::getStaticMemoisedNegative(5, 6);
 
-        ExactReal sum(0);
+        RealValue sum(0);
         sum.addNode(n1);
         sum.addNode(n2);
         sum.addNode(r1);
@@ -210,7 +211,7 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
         // 5 - 2 + 1/3 - 5/6 = 3 - 1/2 = 5/2
         REQUIRE(sum.memoise(pool) == Rational::getStaticMemoisedPositive(5, 2));
 
-        ExactReal prod(1);
+        RealValue prod(1);
         prod.mulNode(n1);
         prod.mulNode(n2);
         prod.mulNode(r1);
@@ -224,25 +225,25 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
         NodePool pool;
 
         // Rat32 equal denominator: cancellation to 0, reduction to Int32, and > INT32_MAX numerator sum
-        ExactReal eq32 = ExactReal::fromRational(5, 12);
-        eq32 += ExactReal::fromRational(-5, 12);
+        RealValue eq32 = RealValue::fromRational(5, 12);
+        eq32 += RealValue::fromRational(-5, 12);
         REQUIRE(eq32.isZero());
 
-        ExactReal eq32_int = ExactReal::fromRational(5, 6);
-        eq32_int += ExactReal::fromRational(7, 6);
+        RealValue eq32_int = RealValue::fromRational(5, 6);
+        eq32_int += RealValue::fromRational(7, 6);
         REQUIRE(eq32_int.memoise(pool) == Integer::getStaticMemoisedPositive(2));
 
-        ExactReal eq32_wide = ExactReal::fromRational(static_cast<int64_t>(UINT32_MAX - 1), UINT32_MAX);
-        eq32_wide += ExactReal::fromRational(static_cast<int64_t>(UINT32_MAX - 1), UINT32_MAX);
-        REQUIRE(eq32_wide.getTag() == ExactReal::Tag::Rat64Pos);
+        RealValue eq32_wide = RealValue::fromRational(static_cast<int64_t>(UINT32_MAX - 1), UINT32_MAX);
+        eq32_wide += RealValue::fromRational(static_cast<int64_t>(UINT32_MAX - 1), UINT32_MAX);
+        REQUIRE(eq32_wide.getTag() == RealValue::Tag::Rat64Pos);
         REQUIRE(eq32_wide.memoise(pool) ==
                 Rational::memoiseRationalPositiveAlreadyReduced(
                     NativeRational(2ULL * (UINT32_MAX - 1), UINT32_MAX), pool));
 
         // Rat32 shared-factor g > 1 where |new_num| > UINT32_MAX
         // d1 = 2 * 1000003 = 2000006, d2 = 2 * 1000033 = 2000066 (g = 2)
-        ExactReal sh32 = ExactReal::fromRational(1000001, 2000006);
-        sh32 += ExactReal::fromRational(1000031, 2000066);
+        RealValue sh32 = RealValue::fromRational(1000001, 2000006);
+        sh32 += RealValue::fromRational(1000031, 2000066);
         mpq_t q_a, q_b;
         mpq_init(q_a); mpq_init(q_b);
         mpq_set_si(q_a, 1000001, 2000006);
@@ -253,18 +254,18 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
 
         // Rat64 equal denominator: same-sign sum > UINT64_MAX promoting to BigRat
         constexpr uint64_t prime_den64 = 4294967291ULL;  // 2^32 - 5 (prime)
-        ExactReal eq64 = ExactReal::fromNode(
+        RealValue eq64 = RealValue::fromNode(
             Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(UINT64_MAX - 1, prime_den64), pool));
-        eq64 += ExactReal::fromNode(
+        eq64 += RealValue::fromNode(
             Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(UINT64_MAX - 2, prime_den64), pool));
-        REQUIRE(eq64.getTag() == ExactReal::Tag::BigRat);
+        REQUIRE(eq64.getTag() == RealValue::Tag::BigRat);
         (void)eq64.memoise(pool);
 
         // Rat64 shared-factor g > 1
-        ExactReal sh64_a = ExactReal::fromRational(1, 6000000002ULL);  // 2 * 3000000001
-        ExactReal sh64_b = ExactReal::fromRational(1, 6000000038ULL);  // 2 * 3000000019
+        RealValue sh64_a = RealValue::fromRational(1, 6000000002ULL);  // 2 * 3000000001
+        RealValue sh64_b = RealValue::fromRational(1, 6000000038ULL);  // 2 * 3000000019
         sh64_a += sh64_b;
-        REQUIRE(sh64_a.getTag() == ExactReal::Tag::Rat64Pos);
+        REQUIRE(sh64_a.getTag() == RealValue::Tag::Rat64Pos);
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 
@@ -272,50 +273,50 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
         NodePool pool;
 
         // Float absorbs exact rational and stays sticky even at 0.0
-        ExactReal f = ExactReal::fromRational(1, 2);
-        f += ExactReal(static_cast<FloatingPoint>(1.5));
-        REQUIRE(f.getTag() == ExactReal::Tag::Float);
+        RealValue f = RealValue::fromRational(1, 2);
+        f += RealValue(static_cast<FloatingPoint>(1.5));
+        REQUIRE(f.getTag() == RealValue::Tag::Float);
         REQUIRE(FloatNode::downcast(f.memoise(pool)).payload == static_cast<FloatingPoint>(2.0));
 
-        f -= ExactReal(2);
-        REQUIRE(f.getTag() == ExactReal::Tag::Float);
+        f -= RealValue(2);
+        REQUIRE(f.getTag() == RealValue::Tag::Float);
         REQUIRE(f.isZero());
         REQUIRE(!f.isInteger());
 
         // Zero * finite Float -> exact Zero
-        ExactReal z(0);
-        z *= ExactReal(static_cast<FloatingPoint>(3.5));
-        REQUIRE(z.getTag() == ExactReal::Tag::Zero);
+        RealValue z(0);
+        z *= RealValue(static_cast<FloatingPoint>(3.5));
+        REQUIRE(z.getTag() == RealValue::Tag::Zero);
 
         // finite Float * Zero -> exact Zero
-        ExactReal f2(static_cast<FloatingPoint>(3.5));
-        f2 *= ExactReal(0);
-        REQUIRE(f2.getTag() == ExactReal::Tag::Zero);
+        RealValue f2(static_cast<FloatingPoint>(3.5));
+        f2 *= RealValue(0);
+        REQUIRE(f2.getTag() == RealValue::Tag::Zero);
 
         // Zero * Inf / NaN -> Float(NaN)
-        ExactReal z_inf(0);
-        z_inf *= ExactReal(std::numeric_limits<FloatingPoint>::infinity());
-        REQUIRE(z_inf.getTag() == ExactReal::Tag::Float);
+        RealValue z_inf(0);
+        z_inf *= RealValue(std::numeric_limits<FloatingPoint>::infinity());
+        REQUIRE(z_inf.getTag() == RealValue::Tag::Float);
         REQUIRE(std::isnan(FloatNode::downcast(z_inf.memoise(pool)).payload));
 
-        ExactReal inf_z(std::numeric_limits<FloatingPoint>::infinity());
-        inf_z *= ExactReal(0);
-        REQUIRE(inf_z.getTag() == ExactReal::Tag::Float);
+        RealValue inf_z(std::numeric_limits<FloatingPoint>::infinity());
+        inf_z *= RealValue(0);
+        REQUIRE(inf_z.getTag() == RealValue::Tag::Float);
         REQUIRE(std::isnan(FloatNode::downcast(inf_z.memoise(pool)).payload));
 
         // BigInt / BigRat + Float frees GMP cleanly
-        ExactReal big(INT64_MAX);
-        big *= ExactReal(INT64_MAX);
-        REQUIRE(big.getTag() == ExactReal::Tag::BigInt);
+        RealValue big(INT64_MAX);
+        big *= RealValue(INT64_MAX);
+        REQUIRE(big.getTag() == RealValue::Tag::BigInt);
         big.addNode(Float::memoiseFloat(static_cast<FloatingPoint>(1.0), pool));
-        REQUIRE(big.getTag() == ExactReal::Tag::Float);
+        REQUIRE(big.getTag() == RealValue::Tag::Float);
 
         // Direct node folding with FloatNode
-        ExactReal nf(0);
+        RealValue nf(0);
         nf.addNode(Integer::getStaticMemoisedPositive(3));
         nf.addNode(Float::memoiseFloat(static_cast<FloatingPoint>(0.25), pool));
         nf.mulNode(Rational::getStaticMemoisedPositive(1, 2));
-        REQUIRE(nf.getTag() == ExactReal::Tag::Float);
+        REQUIRE(nf.getTag() == RealValue::Tag::Float);
         REQUIRE(FloatNode::downcast(nf.memoise(pool)).payload == static_cast<FloatingPoint>(1.625));
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
