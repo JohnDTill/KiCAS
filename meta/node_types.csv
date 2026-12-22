@@ -5,8 +5,8 @@ Pi,Constant,
 E,Constant,
 MatrixTranspose,Unary,
 MatrixPsuedoInverse,Unary,
-ScalarPower,Binary,N
-MatrixPower,Binary,N
+ScalarPower,Binary,
+MatrixPower,Binary,
 ScalarAdd,N-ary,Y
 ScalarMul,N-ary,Y
 MatrixAdd,N-ary,Y

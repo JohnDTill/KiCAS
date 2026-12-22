@@ -53,13 +53,25 @@ const Metadata& Rational::memoiseRationalDynamic(NativeRational val, NodePool& p
     ASSERT(!isStaticallyMemoised(val));
 
     if constexpr (!is_val_reduced){
-        if(val.den != 1) [[likely]] {
-            const auto gcd = std::gcd(val.num, val.den);
-            if(gcd != 1) [[unlikely]] {
-                val.num /= gcd;
-                val.den /= gcd;
-                if(isStaticallyMemoised(val)) [[likely]]
-                    return getStaticMemoised<is_positive>(val);
+        if(val.den != 1 && val.num != 1) [[likely]] {
+            if(((val.num | val.den) >> 32) == 0){
+                const uint32_t n32 = static_cast<uint32_t>(val.num);
+                const uint32_t d32 = static_cast<uint32_t>(val.den);
+                const uint32_t gcd = std::gcd(n32, d32);
+                if(gcd != 1) [[unlikely]] {
+                    val.num = n32 / gcd;
+                    val.den = d32 / gcd;
+                    if(isStaticallyMemoised(val)) [[likely]]
+                        return getStaticMemoised<is_positive>(val);
+                }
+            }else{
+                const uint64_t gcd = std::gcd(val.num, val.den);
+                if(gcd != 1) [[unlikely]] {
+                    val.num /= gcd;
+                    val.den /= gcd;
+                    if(isStaticallyMemoised(val)) [[likely]]
+                        return getStaticMemoised<is_positive>(val);
+                }
             }
         }
         if(val.den == 1) [[unlikely]]

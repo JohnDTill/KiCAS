@@ -16,7 +16,7 @@ struct BinaryNodeKey {
 
     BinaryNodeKey(Type type, const Metadata& lhs, const Metadata& rhs) NOEXCEPT_IN_RELEASE
         : type(type), lhs(lhs), rhs(rhs) {
-        ASSERT(isBinaryOrdered(type));
+        ASSERT(isBinary(type));
     }
 };
 
