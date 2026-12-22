@@ -8,7 +8,6 @@
 
 #include <bit>
 #include <span>
-#include <vector>
 
 namespace KiCAS2 {
 
@@ -17,7 +16,7 @@ namespace Node {
 #ifndef NDEBUG
 bool areArgsUnique(
     std::span<const Metadata* const> kids,
-    std::vector<NodeScratchSpace>& scratch) noexcept;
+    NodeScratchBuffer& scratch) noexcept;
 #endif
 
 struct NaryNodeKey {
@@ -76,10 +75,10 @@ struct NaryHashUnordered {
 };
 
 struct NaryEqualityUnordered {
-    std::vector<NodeScratchSpace>* scratch;
+    NodeScratchBuffer* scratch;
     const uint32_t* num_nodes;
 
-    NaryEqualityUnordered(std::vector<NodeScratchSpace>& s, const uint32_t& n) noexcept
+    NaryEqualityUnordered(NodeScratchBuffer& s, const uint32_t& n) noexcept
         : scratch(&s), num_nodes(&n) {}
 
     bool operator()(NaryNodeKey a, NaryNodeKey b) const;
@@ -94,10 +93,10 @@ struct NaryEqualityUnordered {
 
 #ifdef SUPPORT_NONUNIQUE_UNSORTED
 struct NaryEqualityUnorderedNonunique {
-    std::vector<NodeScratchSpace>* scratch;
+    NodeScratchBuffer* scratch;
     const uint32_t* num_nodes;
 
-    NaryEqualityUnorderedNonunique(std::vector<NodeScratchSpace>& s, const uint32_t& n) noexcept
+    NaryEqualityUnorderedNonunique(NodeScratchBuffer& s, const uint32_t& n) noexcept
         : scratch(&s), num_nodes(&n) {}
 
     bool operator()(NaryNodeKey a, NaryNodeKey b) const;
@@ -120,7 +119,7 @@ struct NodePoolNaryManager {
     NodeSet<NaryNode, NaryHashUnordered, NaryEqualityUnorderedNonunique, true> memoised_unordered_nonunique;
     #endif
 
-    NodePoolNaryManager(std::vector<NodeScratchSpace>& scratch, const uint32_t& num_nodes)
+    NodePoolNaryManager(NodeScratchBuffer& scratch, const uint32_t& num_nodes)
         : memoised_unordered(NaryHashUnordered{}, NaryEqualityUnordered{scratch, num_nodes})
     #ifdef SUPPORT_NONUNIQUE_UNSORTED
         , memoised_unordered_nonunique(NaryHashUnordered{}, NaryEqualityUnorderedNonunique{scratch, num_nodes})

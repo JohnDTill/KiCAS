@@ -6,7 +6,7 @@
 #include "ki_cas_test_hooks.h"
 
 #include <cstdint>
-#include <vector>
+#include <cstring>
 
 namespace KiCAS2 {
 
@@ -49,6 +49,8 @@ enum class BinaryDecisionDiagramCacheOp : uint8_t {
     And,
     Or,
     Xor,
+    RestrictTrue,
+    RestrictFalse,
 };
 
 /// Direct-mapped computed table for recursive ROBDD operations.
@@ -58,13 +60,14 @@ class BinaryDecisionDiagramOpCache {
     static constexpr size_t kCacheMask = kCacheSize - 1;
 
     struct Entry {
-        const Metadata* a = nullptr;
-        const Metadata* b = nullptr;
-        const Metadata* result = nullptr;
-        BinaryDecisionDiagramCacheOp op = BinaryDecisionDiagramCacheOp::None;
+        const Metadata* a;
+        const Metadata* b;
+        const Metadata* result;
+        BinaryDecisionDiagramCacheOp op;
     };
+    static_assert(std::is_trivial_v<Entry>);
 
-    std::vector<Entry> entries;
+    Entry* entries = nullptr;
 
     static size_t slotIndex(BinaryDecisionDiagramCacheOp op, const Metadata* a, const Metadata* b) noexcept {
         const uint64_t key = (static_cast<uint64_t>(a->index) << 32) | b->index;
@@ -72,20 +75,29 @@ class BinaryDecisionDiagramOpCache {
     }
 
 public:
+    BinaryDecisionDiagramOpCache() = default;
+    BinaryDecisionDiagramOpCache(const BinaryDecisionDiagramOpCache&) = delete;
+    BinaryDecisionDiagramOpCache& operator=(const BinaryDecisionDiagramOpCache&) = delete;
+
+    ~BinaryDecisionDiagramOpCache() noexcept {
+        if(entries) detail::nodeSetFree(entries, kCacheSize * sizeof(Entry));
+    }
+
     const Metadata* lookup(BinaryDecisionDiagramCacheOp op, const Metadata* a, const Metadata* b) const noexcept {
-        if(entries.empty()) return nullptr;
+        if(!entries) return nullptr;
         const Entry& e = entries[slotIndex(op, a, b)];
         if(e.op == op && e.a == a && e.b == b) return e.result;
         return nullptr;
     }
 
     void store(BinaryDecisionDiagramCacheOp op, const Metadata* a, const Metadata* b, const Metadata* result) {
-        if(entries.empty()) [[unlikely]] entries.resize(kCacheSize);
+        if(!entries) [[unlikely]]
+            entries = static_cast<Entry*>(detail::nodeSetCalloc(kCacheSize, sizeof(Entry)));
         entries[slotIndex(op, a, b)] = Entry{a, b, result, op};
     }
 
     void clear() noexcept {
-        std::fill(entries.begin(), entries.end(), Entry{});
+        if(entries) std::memset(entries, 0, kCacheSize * sizeof(Entry));
     }
 };
 

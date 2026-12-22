@@ -2,6 +2,7 @@
 
 #include "ki_cas_node_nary.h"
 #include "ki_cas_node_pool.h"
+#include "ki_cas_node_stack.h"
 
 #include "ki_cas_node_integers.h"
 
@@ -121,6 +122,40 @@ TEST_CASE( "N-ary equality unordered non-unique" ){
     REQUIRE_FALSE(eq(unorderedKey(test_array), unorderedKey(test_array_dup)));
     REQUIRE(eq(unorderedKey(test_array_dup), unorderedKey(test_array_dup)));
     REQUIRE(eq(unorderedKey(test_array_dup), unorderedKey(test_array_dup_sorted)));
+
+    // 3-element and prefix+2/3-element multiset permutations (with and without duplicates)
+    const std::array<const Metadata*, 3> tri_a{_1, _2, _3};
+    const std::array<const Metadata*, 3> tri_b{_3, _1, _2};
+    const std::array<const Metadata*, 3> tri_c{_2, _3, _1};
+    const std::array<const Metadata*, 3> tri_dup1{_1, _1, _2};
+    const std::array<const Metadata*, 3> tri_dup2{_2, _1, _1};
+    const std::array<const Metadata*, 3> tri_dup_bad{_2, _2, _1};
+    REQUIRE(eq(unorderedKey(tri_a), unorderedKey(tri_b)));
+    REQUIRE(eq(unorderedKey(tri_a), unorderedKey(tri_c)));
+    REQUIRE(eq(unorderedKey(tri_dup1), unorderedKey(tri_dup2)));
+    REQUIRE_FALSE(eq(unorderedKey(tri_dup1), unorderedKey(tri_dup_bad)));
+
+    NaryEqualityUnordered eq_unique(p.scratchSpace(), p.num_nodes);
+    REQUIRE(eq_unique(unorderedKey(tri_a), unorderedKey(tri_b)));
+    REQUIRE(eq_unique(unorderedKey(tri_a), unorderedKey(tri_c)));
+
+    const std::array<const Metadata*, 5> pref2_a{_1, _2, _3, _4, _5};
+    const std::array<const Metadata*, 5> pref2_b{_1, _2, _3, _5, _4};
+    const std::array<const Metadata*, 5> pref3_b{_1, _2, _5, _3, _4};
+    REQUIRE(eq_unique(unorderedKey(pref2_a), unorderedKey(pref2_b)));
+    REQUIRE(eq_unique(unorderedKey(pref2_a), unorderedKey(pref3_b)));
+
+    // NodeStack inline->heap spill (> 64 pointers) and self-aliasing span push across reallocation
+    NodeStack stack;
+    {
+        auto f1 = stack.frame();
+        for(size_t i = 0; i < 50; ++i) f1.push(*_1);
+        auto f2 = stack.frame();
+        f2.push(f1.span());  // Crosses 64-pointer inline buffer while aliasing stack!
+        REQUIRE(f2.size() == 50);
+        for(size_t i = 0; i < 50; ++i) REQUIRE(f2[i] == _1);
+    }
+    REQUIRE(stack.size() == 0);
 }
 #endif
 

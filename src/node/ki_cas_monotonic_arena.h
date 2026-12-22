@@ -16,6 +16,7 @@ namespace Node {
 class MonotonicArena {
     struct Block {
         Block* prev;
+        size_t total_bytes;
         size_t alloc_align;
     };
 
@@ -25,6 +26,7 @@ class MonotonicArena {
     size_t next_block_size;
 
     void* allocateSlow(size_t bytes, size_t alignment);
+    void freeBlocks() noexcept;
 
 public:
     explicit MonotonicArena(size_t initial_buffer_size = 64 * 1024) noexcept
@@ -34,13 +36,7 @@ public:
     MonotonicArena& operator=(const MonotonicArena&) = delete;
 
     ~MonotonicArena() noexcept {
-        Block* b = head;
-        while(b){
-            Block* prev = b->prev;
-            const size_t align = b->alloc_align;
-            ::operator delete(b, std::align_val_t{align});
-            b = prev;
-        }
+        if(head) freeBlocks();
     }
 
     void* allocate(size_t bytes, size_t alignment = alignof(std::max_align_t)) {

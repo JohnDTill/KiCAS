@@ -187,6 +187,11 @@ const Metadata& logicalXor(const Metadata& lhs, const Metadata& rhs, NodePool& p
 }
 
 const Metadata& logicalImplies(const Metadata& lhs, const Metadata& rhs, NodePool& pool) {
+    ASSERT(pool.containsNode(lhs));
+    ASSERT(pool.containsNode(rhs));
+    if(&lhs == &FALSE || &rhs == &TRUE || &lhs == &rhs) return TRUE;
+    if(&lhs == &TRUE) return rhs;
+    if(&rhs == &FALSE) return logicalNot(lhs, pool);
     return logicalOr(logicalNot(lhs, pool), rhs, pool);
 }
 
@@ -218,9 +223,17 @@ const Metadata& logicalRestrict(const Metadata& expr, const Metadata& var, bool 
     if(b.var->index > var.index) return expr;  // Ordered invariant: var cannot appear below b
     if(b.var == &var) return value ? *b.hi : *b.lo;
 
+    const BinaryDecisionDiagramCacheOp cache_op =
+        value ? BinaryDecisionDiagramCacheOp::RestrictTrue : BinaryDecisionDiagramCacheOp::RestrictFalse;
+    if(const Metadata* cached = pool.binary_decision_diagram_manager.op_cache.lookup(cache_op, &expr, &var))
+        return *cached;
+
     const Metadata& hi = logicalRestrict(*b.hi, var, value, pool);
     const Metadata& lo = logicalRestrict(*b.lo, var, value, pool);
-    return memoiseBinaryDecisionDiagram(*b.var, hi, lo, pool);
+    const Metadata& res = memoiseBinaryDecisionDiagram(*b.var, hi, lo, pool);
+
+    pool.binary_decision_diagram_manager.op_cache.store(cache_op, &expr, &var, &res);
+    return res;
 }
 
 }  // namespace Node

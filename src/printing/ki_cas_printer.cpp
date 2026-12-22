@@ -14,6 +14,7 @@
 #include "ki_cas_node_unary.h"
 
 #include <algorithm>
+#include <array>
 #include <vector>
 
 // EVENTUALLY: this implementation is messy; clean it up
@@ -229,9 +230,99 @@ struct BddLiteral {
     bool operator==(const BddLiteral& o) const noexcept = default;
 };
 
-using BddCube = std::vector<BddLiteral>;
+struct BddCube {
+    static constexpr size_t kInline = 6;
+    std::array<BddLiteral, kInline> inl;
+    std::vector<BddLiteral> ext;
+    size_t len = 0;
 
-static void collectBddCubes(const Metadata& n, BddCube& cur, std::vector<BddCube>& cubes) {
+    BddCube() = default;
+    BddCube(const BddCube& o) : ext(o.ext), len(o.len) {
+        if(o.ext.empty()){
+            for(size_t i = 0; i < o.len; ++i) inl[i] = o.inl[i];
+        }
+    }
+    BddCube& operator=(const BddCube& o) {
+        if(this != &o){
+            ext = o.ext;
+            len = o.len;
+            if(o.ext.empty()){
+                for(size_t i = 0; i < o.len; ++i) inl[i] = o.inl[i];
+            }
+        }
+        return *this;
+    }
+    BddCube(BddCube&&) noexcept = default;
+    BddCube& operator=(BddCube&&) noexcept = default;
+
+    size_t size() const noexcept { return len; }
+    BddLiteral* data() noexcept { return ext.empty() ? inl.data() : ext.data(); }
+    const BddLiteral* data() const noexcept { return ext.empty() ? inl.data() : ext.data(); }
+    BddLiteral* begin() noexcept { return data(); }
+    BddLiteral* end() noexcept { return data() + len; }
+    const BddLiteral* begin() const noexcept { return data(); }
+    const BddLiteral* end() const noexcept { return data() + len; }
+    const BddLiteral& operator[](size_t i) const noexcept { return data()[i]; }
+
+    void push_back(BddLiteral lit) {
+        if(ext.empty() && len < kInline){
+            inl[len++] = lit;
+        }else{
+            if(ext.empty()){
+                ext.reserve(kInline * 2);
+                ext.assign(inl.data(), inl.data() + len);
+            }
+            ext.push_back(lit);
+            ++len;
+        }
+    }
+
+    void pop_back() noexcept {
+        --len;
+        if(!ext.empty()) ext.pop_back();
+    }
+
+    void eraseAt(size_t idx) noexcept {
+        BddLiteral* p = data();
+        for(size_t k = idx + 1; k < len; ++k) p[k - 1] = p[k];
+        pop_back();
+    }
+};
+
+struct BddCubeList {
+    static constexpr size_t kInlineCubes = 8;
+    std::array<BddCube, kInlineCubes> inl;
+    std::vector<BddCube> ext;
+    size_t len = 0;
+
+    size_t size() const noexcept { return len; }
+    BddCube* data() noexcept { return ext.empty() ? inl.data() : ext.data(); }
+    const BddCube* data() const noexcept { return ext.empty() ? inl.data() : ext.data(); }
+    BddCube& operator[](size_t i) noexcept { return data()[i]; }
+    const BddCube& operator[](size_t i) const noexcept { return data()[i]; }
+
+    void push_back(const BddCube& c) {
+        if(ext.empty() && len < kInlineCubes){
+            inl[len++] = c;
+        }else{
+            if(ext.empty()){
+                ext.reserve(kInlineCubes * 2);
+                ext.assign(inl.data(), inl.data() + len);
+            }
+            ext.push_back(c);
+            ++len;
+        }
+    }
+
+    void eraseAt(size_t idx) {
+        BddCube* p = data();
+        for(size_t k = idx + 1; k < len; ++k) p[k - 1] = std::move(p[k]);
+        --len;
+        if(!ext.empty()) ext.pop_back();
+    }
+};
+
+static void collectBddCubes(const Metadata& n, BddCube& cur, BddCubeList& cubes) {
     if(&n == &TRUE){
         cubes.push_back(cur);
         return;
@@ -279,7 +370,7 @@ static bool cubeSubsumes(const BddCube& small, const BddCube& large) noexcept {
     return true;
 }
 
-static void simplifyBddCubes(std::vector<BddCube>& cubes) {
+static void simplifyBddCubes(BddCubeList& cubes) {
     bool changed = true;
     while(changed){
         changed = false;
@@ -302,7 +393,7 @@ static void simplifyBddCubes(std::vector<BddCube>& cubes) {
                     }
                 }
                 if(ok && comp_idx < cubes[j].size()){
-                    cubes[j].erase(cubes[j].begin() + static_cast<ptrdiff_t>(comp_idx));
+                    cubes[j].eraseAt(comp_idx);
                     changed = true;
                 }
             }
@@ -312,7 +403,7 @@ static void simplifyBddCubes(std::vector<BddCube>& cubes) {
         for(size_t i = 0; i < cubes.size(); ++i){
             for(size_t j = cubes.size(); j-- > 0;){
                 if(i != j && cubeSubsumes(cubes[i], cubes[j])){
-                    cubes.erase(cubes.begin() + static_cast<ptrdiff_t>(j));
+                    cubes.eraseAt(j);
                     if(j < i) --i;
                     changed = true;
                 }
@@ -331,7 +422,7 @@ static void bddAppendTypeset(std::string& out, const Metadata& node, TypesetCont
     }
 
     BddCube cur;
-    std::vector<BddCube> cubes;
+    BddCubeList cubes;
     collectBddCubes(node, cur, cubes);
     simplifyBddCubes(cubes);
 

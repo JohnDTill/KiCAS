@@ -1,5 +1,8 @@
 #include "ki_cas_big_num_wrapper.h"
 
+#include <flint/flint.h>
+#include <mimalloc.h>
+
 #include <cassert>
 #include <cstring>
 #include "ki_cas_native_integer.h"
@@ -392,12 +395,20 @@ fmpz fmpz_from_scientific_str(std::string_view str) {
     return lhs;
 }
 
+static void* miGmpRealloc(void* p, size_t /*old_size*/, size_t new_size) noexcept {
+    return mi_realloc(p, new_size);
+}
+
+static void miGmpFree(void* p, size_t old_size) noexcept {
+    mi_free_size(p, old_size);
+}
+
 #if !defined(NDEBUG) && defined(TEST_GMP_LEAKS)
 static std::unordered_set<const void*> allocated_memory;
 static std::mutex allocation_mutex;
 
 static void* leakTrackingAlloc(size_t n) {
-    void* allocated = std::malloc(n);
+    void* allocated = mi_malloc(n);
     if(allocated){
         std::lock_guard<std::mutex> lock(allocation_mutex);
         const auto result = allocated_memory.insert(allocated);
@@ -406,11 +417,11 @@ static void* leakTrackingAlloc(size_t n) {
     return allocated;
 }
 
-static void leakTrackingFree(void* p, size_t) noexcept {
+static void leakTrackingFree(void* p, size_t old_size) noexcept {
     if(!p) return;
     std::lock_guard<std::mutex> lock(allocation_mutex);
     allocated_memory.erase(p);
-    std::free(p);
+    mi_free_size(p, old_size);
 }
 
 static void* leakTrackingRealloc(void* p, size_t old, size_t n) {
@@ -426,11 +437,8 @@ static void* leakTrackingRealloc(void* p, size_t old, size_t n) {
 struct Init {
     Init(){
         mp_set_memory_functions(leakTrackingAlloc, leakTrackingRealloc, leakTrackingFree);
+        __flint_set_memory_functions(mi_malloc, mi_calloc, mi_realloc, mi_free);
         std::cout << "GMP leak checking is active" << std::endl;
-
-        // EVENTUALLY: could also use __flint_set_memory_functions
-        // Unfortunately this is flaky. It would be good to get rid of the TEST_GMP_LEAKS macro,
-        // and always use these tests in debug builds.
     }
 };
 
@@ -448,6 +456,17 @@ bool isAllGmpMemoryFreed_resetIfNot() noexcept {
     if(!all_freed) allocated_memory.clear();
     return all_freed;
 }
+
+#else
+
+struct Init {
+    Init(){
+        mp_set_memory_functions(mi_malloc, miGmpRealloc, miGmpFree);
+        __flint_set_memory_functions(mi_malloc, mi_calloc, mi_realloc, mi_free);
+    }
+};
+
+static Init fastAllocatorInit;
 
 #endif
 

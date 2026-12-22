@@ -4,9 +4,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
 #include <intrin.h>
@@ -47,6 +47,11 @@ inline size_t hashPtr(const void* p) noexcept {
 #endif
 }
 
+namespace detail {
+void* nodeSetCalloc(size_t count, size_t elem_size);
+void nodeSetFree(void* ptr, size_t bytes) noexcept;
+}  // namespace detail
+
 /// Append-only open-addressed hash set for canonical node pointers.
 /// Supports single-hash, single-probe getOrCreate on both hits and misses.
 /// When CacheHash is false, each slot stores only a pointer (half the cache footprint)
@@ -59,13 +64,14 @@ class NodeSet {
         size_t hash = 0;
     };
     using Slot = std::conditional_t<CacheHash, CachedSlot, const NodeT*>;
+    static_assert(std::is_trivially_copyable_v<Slot>);
 
     static const NodeT* slotNode(const Slot& s) noexcept {
         if constexpr (CacheHash) return s.node;
         else return s;
     }
 
-    std::vector<Slot> slots;
+    Slot* slots = nullptr;
     size_t count = 0;
     size_t mask = 0;
     size_t max_load = 0;
@@ -73,10 +79,12 @@ class NodeSet {
     Equal equal;
 
     void grow() {
-        const size_t new_cap = slots.empty() ? 16 : slots.size() * 2;
+        const size_t old_cap = slots ? (mask + 1) : 0;
+        const size_t new_cap = old_cap ? (old_cap * 2) : 16;
         const size_t new_mask = new_cap - 1;
-        std::vector<Slot> next(new_cap);
-        for(const Slot& s : slots){
+        Slot* const next = static_cast<Slot*>(detail::nodeSetCalloc(new_cap, sizeof(Slot)));
+        for(size_t k = 0; k < old_cap; ++k){
+            const Slot& s = slots[k];
             const NodeT* const node = slotNode(s);
             if(!node) continue;
             size_t h;
@@ -86,7 +94,8 @@ class NodeSet {
             while(slotNode(next[i])) i = (i + 1) & new_mask;
             next[i] = s;
         }
-        slots.swap(next);
+        if(slots) detail::nodeSetFree(slots, old_cap * sizeof(Slot));
+        slots = next;
         mask = new_mask;
         max_load = new_cap - (new_cap >> 2);
     }
@@ -94,13 +103,19 @@ class NodeSet {
 public:
     NodeSet() = default;
     NodeSet(Hash h, Equal e) : hasher(std::move(h)), equal(std::move(e)) {}
+    NodeSet(const NodeSet&) = delete;
+    NodeSet& operator=(const NodeSet&) = delete;
+
+    ~NodeSet() noexcept {
+        if(slots) detail::nodeSetFree(slots, (mask + 1) * sizeof(Slot));
+    }
 
     template<class Key, class Factory>
     std::pair<const NodeT&, bool> tryEmplace(const Key& key, Factory&& create) {
         const size_t h = hasher(key);
         size_t i = 0;
         if(max_load != 0) [[likely]] {
-            const Slot* const data = slots.data();
+            const Slot* const data = slots;
             i = h & mask;
             while(const NodeT* const existing = slotNode(data[i])){
                 if constexpr (CacheHash) {
@@ -117,7 +132,7 @@ public:
         const NodeT& created = create();
         if(count >= max_load) [[unlikely]] {
             grow();
-            const Slot* const data = slots.data();
+            const Slot* const data = slots;
             i = h & mask;
             while(slotNode(data[i])) i = (i + 1) & mask;
         }
@@ -140,7 +155,7 @@ public:
     }
 
     void clear() noexcept {
-        std::fill(slots.begin(), slots.end(), Slot{});
+        if(slots) std::memset(slots, 0, (mask + 1) * sizeof(Slot));
         count = 0;
     }
 };
