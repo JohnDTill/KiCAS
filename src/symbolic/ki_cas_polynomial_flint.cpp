@@ -8,6 +8,25 @@
 #include "ki_cas_node_rationals.h"
 #include "ki_cas_scalar_algebra.h"
 
+#if defined(_MSC_VER) && defined(_M_IX86)
+// FLINT 3.6.0's longlong_msc_x86.h passes `ulong*` (`unsigned long*`) to MSVC's 32-bit
+// `_addcarry_u32`/`_subborrow_u32`/`_udiv64`/`_div64` intrinsics which take `unsigned int*`
+// (legal in C, hard C2664 error in C++).
+#include <flint/longlong.h>
+#undef _FLINT_ADC
+#undef _FLINT_SBB
+#undef _FLINT_DIV
+#undef _FLINT_IDIV
+#define _FLINT_ADC(_c, _a, _b, _out) \
+    _addcarry_u32((_c), static_cast<unsigned int>(_a), static_cast<unsigned int>(_b), reinterpret_cast<unsigned int*>(_out))
+#define _FLINT_SBB(_c, _a, _b, _out) \
+    _subborrow_u32((_c), static_cast<unsigned int>(_a), static_cast<unsigned int>(_b), reinterpret_cast<unsigned int*>(_out))
+#define _FLINT_DIV(_n1, _n0, _dx, _rp) \
+    _udiv64((static_cast<unsigned __int64>(_n1) << 32) | static_cast<unsigned __int64>(_n0), static_cast<unsigned int>(_dx), reinterpret_cast<unsigned int*>(_rp))
+#define _FLINT_IDIV(_n1, _n0, _dx, _rp) \
+    _div64((static_cast<__int64>(_n1) << 32) | static_cast<__int64>(_n0), static_cast<int>(_dx), reinterpret_cast<int*>(_rp))
+#endif
+
 #include <flint/fmpq.h>
 #include <flint/fmpq_mpoly.h>
 #include <flint/fmpq_mpoly_factor.h>
