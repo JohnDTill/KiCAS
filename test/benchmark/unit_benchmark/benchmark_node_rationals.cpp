@@ -5,8 +5,12 @@
 #include "ki_cas_node_rationals.h"
 #include "ki_cas_node_pool.h"
 
+#include <optional>
+
 using namespace KiCAS2;
 using namespace KiCAS2::Node;
+
+static constexpr uint32_t kResetNodeThreshold = 2'000'000;
 
 TEST_CASE("Create rational") {
     SECTION("Pre-memoised"){
@@ -27,10 +31,12 @@ TEST_CASE("Create rational") {
 
     SECTION("Allocated"){
         BENCHMARK_ADVANCED( "Allocated" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = RationalTestAccessor::staticMemoisedTermMax + 1; i <= RationalTestAccessor::staticMemoisedTermMax + 200; i++)
-                    Rational::createRationalPositive(NativeRational(i, 3), pool);
+                    Rational::createRationalPositive(NativeRational(i, 3), *pool);
             });
         };
     }
@@ -55,18 +61,21 @@ TEST_CASE("Memoise rational") {
 
     SECTION("Word new"){
         BENCHMARK_ADVANCED( "Word new" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = RationalTestAccessor::staticMemoisedTermMax + 1; i <= RationalTestAccessor::staticMemoisedTermMax + 200; i++)
-                    Rational::memoiseRationalPositive(NativeRational(i, 3), pool);
-                pool.rational_manager.memoised_native.clear();
+                    Rational::memoiseRationalPositive(NativeRational(i, 3), *pool);
+                pool->rational_manager.memoised_native.clear();
             });
         };
     }
 
     SECTION("Big num new"){
         BENCHMARK_ADVANCED( "Big num new" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             constexpr int num_limbs = static_cast<int>(sizeof(uint64_t) / sizeof(mp_limb_t)) + 1;
             mp_limb_t payload[num_limbs] = {};
             payload[num_limbs - 1] = 1;
@@ -77,11 +86,12 @@ TEST_CASE("Memoise rational") {
             mpz_init_set_u64(&val._mp_den, 3);
 
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 200; i++){
                     payload[0] = i;
-                    Rational::memoiseRatWithCopy(val, pool);
+                    Rational::memoiseRatWithCopy(val, *pool);
                 }
-                pool.rational_manager.memoised_big.clear();
+                pool->rational_manager.memoised_big.clear();
             });
             mpz_clear(&val._mp_den);
         };
