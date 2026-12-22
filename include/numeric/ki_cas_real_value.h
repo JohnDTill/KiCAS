@@ -134,7 +134,6 @@ private:
     void promoteToBigRat();
     FloatingPoint convertBigToFloatAndClear() noexcept;
     FloatingPoint toFloatAndDestroy() noexcept;
-    FloatingPoint toFloat() const noexcept;
 
     template<bool RhsNeg> void addU64(uint64_t mag);
     template<bool RhsNeg> void addRat32(uint32_t num, uint32_t den);
@@ -243,6 +242,8 @@ public:
     Tag getTag() const noexcept { return tag; }
 
     bool isFloat() const noexcept { return tag == Tag::Float; }
+
+    FloatingPoint toFloat() const noexcept;
 
     bool isZero() const noexcept {
         return tag == Tag::Zero ||

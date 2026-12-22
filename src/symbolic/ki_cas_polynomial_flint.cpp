@@ -1,0 +1,880 @@
+#include "ki_cas_polynomial_flint.h"
+
+#include "ki_cas_big_num_wrapper.h"
+#include "ki_cas_node_binary.h"
+#include "ki_cas_node_integers.h"
+#include "ki_cas_node_nary.h"
+#include "ki_cas_node_pool.h"
+#include "ki_cas_node_rationals.h"
+#include "ki_cas_scalar_algebra.h"
+
+#include <flint/fmpq.h>
+#include <flint/fmpq_mpoly.h>
+#include <flint/fmpq_mpoly_factor.h>
+#include <flint/fmpq_poly.h>
+#include <flint/fmpz_poly.h>
+#include <flint/fmpz_poly_factor.h>
+
+#include <algorithm>
+#include <limits>
+#include <numeric>
+#include <vector>
+
+namespace KiCAS2 {
+
+namespace Node {
+
+namespace {
+
+struct PolyVar {
+    const Metadata* base;
+    uint64_t lcm = 1;
+    uint64_t bias = 0;  // Shift in units of `1 / lcm` to make all exponents non-negative.
+};
+
+struct FactorDecomp {
+    const Metadata* base;
+    uint64_t exp_num;
+    uint64_t exp_den;
+    bool neg = false;
+};
+
+/// Safe upper bound so `exp_num * (lcm / exp_den) + bias` never overflows 32-bit `slong`/`ulong`.
+constexpr uint64_t kMaxPolyExp = 10000ULL;
+
+/// Decompose a non-numeric factor into `(poly_base, ±exp_num / exp_den)` with `exp_num >= 1, exp_den >= 1`.
+FactorDecomp decomposeFactor(const Metadata& factor, NodeStack& stack, NodePool& pool) {
+    if(factor.type == TypeScalarPower){
+        const BinaryNode& bp = BinaryNode::downcast(factor);
+        if(bp.rhs->type == TypeIntNativePos || bp.rhs->type == TypeIntNativeNeg){
+            const uint64_t k = NativeIntegerNode::downcast(*bp.rhs).payload;
+            if(k <= kMaxPolyExp) return {bp.lhs, k, 1, bp.rhs->type == TypeIntNativeNeg};
+        }else if(bp.rhs->type == TypeRatNativePos || bp.rhs->type == TypeRatNativeNeg){
+            const NativeRational r = NativeRationalNode::downcast(*bp.rhs).payload;
+            if(r.num <= kMaxPolyExp && r.den <= kMaxPolyExp)
+                return {bp.lhs, r.num, r.den, bp.rhs->type == TypeRatNativeNeg};
+        }else if(bp.rhs->type == TypeScalarMul){
+            // x^(±c * rest) = (x^rest)^(±c) when c is a native int/rat.
+            const NaryNode& mul = NaryNode::downcast(*bp.rhs);
+            const Metadata& front = mul.front();
+            if(front.type == TypeIntNativePos || front.type == TypeIntNativeNeg ||
+               front.type == TypeRatNativePos || front.type == TypeRatNativeNeg){
+                const bool is_neg = (front.type == TypeIntNativeNeg || front.type == TypeRatNativeNeg);
+                uint64_t p = 1, q = 1;
+                if(front.type == TypeIntNativePos || front.type == TypeIntNativeNeg){
+                    p = NativeIntegerNode::downcast(front).payload;
+                }else{
+                    const NativeRational r = NativeRationalNode::downcast(front).payload;
+                    p = r.num;
+                    q = r.den;
+                }
+                if(p <= kMaxPolyExp && q <= kMaxPolyExp){
+                    const Metadata& rest = (mul.nargs == 2)
+                        ? mul.second()
+                        : Nary::memoiseNaryUnordered<TypeScalarMul>(mul.kidsFrom2nd(), pool);
+                    return {&scalarPow(*bp.lhs, rest, stack, pool), p, q, is_neg};
+                }
+            }
+        }
+    }
+    return {&factor, 1, 1, false};
+}
+
+struct FlintPolyState {
+    std::vector<PolyVar> vars;
+    std::vector<ulong> exp;
+    bool abort = false;
+
+    size_t registerVar(const Metadata& base, uint64_t num, uint64_t den, bool neg, NodePool& pool) {
+        auto& scratch = pool.scratchSpace();
+        uint32_t& slot = scratch[base.index].link;
+        if(slot == 0){
+            vars.push_back(PolyVar{&base, den, neg ? num : 0});
+            slot = static_cast<uint32_t>(vars.size());
+        }else{
+            PolyVar& v = vars[slot - 1];
+            const uint64_t next_lcm = std::lcm(v.lcm, den);
+            if(next_lcm > kMaxPolyExp){
+                abort = true;
+                return 0;
+            }
+            if(next_lcm != v.lcm){
+                v.bias *= (next_lcm / v.lcm);
+                v.lcm = next_lcm;
+            }
+            if(neg){
+                const uint64_t needed = num * (v.lcm / den);
+                if(needed > v.bias) v.bias = needed;
+            }
+        }
+        return static_cast<size_t>(slot - 1);
+    }
+
+    /// Reorder `vars` so roots-of-addition (`lcm >= 2 && base->type == TypeScalarAdd`)
+    /// come last, ensuring `ORD_LEX` puts inner variables ahead of radical variables.
+    void sortRootsLast(NodePool& pool) {
+        std::stable_partition(vars.begin(), vars.end(), [](const PolyVar& v) {
+            return !(v.lcm >= 2 && v.base->type == TypeScalarAdd);
+        });
+        auto& scratch = pool.scratchSpace();
+        for(size_t i = 0; i < vars.size(); ++i)
+            scratch[vars[i].base->index].link = static_cast<uint32_t>(i + 1);
+    }
+
+    size_t lookupVar(const Metadata& base, NodePool& pool) const NOEXCEPT_IN_RELEASE {
+        const uint32_t slot = pool.scratchSpace()[base.index].link;
+        ASSERT(slot > 0 && slot <= vars.size());
+        return static_cast<size_t>(slot - 1);
+    }
+};
+
+void resetScratchForExpr(const Metadata& expr, NodeStack& stack, NodePool& pool) {
+    auto visitFactor = [&](const Metadata& f) {
+        if(isExactNumber(f.type)) return;
+        const FactorDecomp d = decomposeFactor(f, stack, pool);
+        pool.scratchSpace()[d.base->index].link = 0;
+    };
+    auto visitTerm = [&](const Metadata& term) {
+        if(isExactNumber(term.type)) return;
+        if(term.type == TypeScalarMul){
+            for(const Metadata* f : NaryNode::downcast(term).kids()) visitFactor(*f);
+        }else{
+            visitFactor(term);
+        }
+    };
+
+    if(expr.type == TypeScalarAdd){
+        for(const Metadata* term : NaryNode::downcast(expr).kids()) visitTerm(*term);
+    }else{
+        visitTerm(expr);
+    }
+}
+
+void collectVarsFromExpr(const Metadata& expr, FlintPolyState& state, NodeStack& stack, NodePool& pool) {
+    auto visitFactor = [&](const Metadata& f) {
+        if(state.abort || isExactNumber(f.type)) return;
+        const FactorDecomp d = decomposeFactor(f, stack, pool);
+        state.registerVar(*d.base, d.exp_num, d.exp_den, d.neg, pool);
+    };
+    auto visitTerm = [&](const Metadata& term) {
+        if(state.abort || isExactNumber(term.type)) return;
+        if(term.type == TypeScalarMul){
+            for(const Metadata* f : NaryNode::downcast(term).kids()) visitFactor(*f);
+        }else{
+            visitFactor(term);
+        }
+    };
+
+    if(expr.type == TypeScalarAdd){
+        for(const Metadata* term : NaryNode::downcast(expr).kids()) visitTerm(*term);
+    }else{
+        visitTerm(expr);
+    }
+}
+
+void setFmpzFromU64(fmpz_t out, uint64_t val, bool neg) {
+    if(val <= static_cast<uint64_t>(std::numeric_limits<ulong>::max())){
+        fmpz_set_ui(out, static_cast<ulong>(val));
+        if(neg) fmpz_neg(out, out);
+    }else{
+        mpz_t z;
+        mpz_init_set_u64(z, val);
+        if(neg) mpz_neg_inplace(z);
+        fmpz_set_mpz(out, z);
+        mpz_clear(z);
+    }
+}
+
+void setFmpqFromNode(fmpq_t out, const Metadata& node) {
+    switch(node.type){
+        case TypeZero:
+            fmpq_zero(out);
+            break;
+        case TypeIntNativePos:
+            setFmpzFromU64(fmpq_numref(out), NativeIntegerNode::downcast(node).payload, false);
+            fmpz_one(fmpq_denref(out));
+            break;
+        case TypeIntNativeNeg:
+            setFmpzFromU64(fmpq_numref(out), NativeIntegerNode::downcast(node).payload, true);
+            fmpz_one(fmpq_denref(out));
+            break;
+        case TypeIntBig:
+            fmpz_set_mpz(fmpq_numref(out), &BigIntegerNode::downcast(node).payload);
+            fmpz_one(fmpq_denref(out));
+            break;
+        case TypeRatNativePos: {
+            const NativeRational r = NativeRationalNode::downcast(node).payload;
+            setFmpzFromU64(fmpq_numref(out), r.num, false);
+            setFmpzFromU64(fmpq_denref(out), r.den, false);
+            break;
+        }
+        case TypeRatNativeNeg: {
+            const NativeRational r = NativeRationalNode::downcast(node).payload;
+            setFmpzFromU64(fmpq_numref(out), r.num, true);
+            setFmpzFromU64(fmpq_denref(out), r.den, false);
+            break;
+        }
+        case TypeRatBig: {
+            const __mpq_struct& q = BigRationalNode::downcast(node).payload;
+            fmpz_set_mpz(fmpq_numref(out), &q._mp_num);
+            fmpz_set_mpz(fmpq_denref(out), &q._mp_den);
+            break;
+        }
+        default:
+            fmpq_one(out);
+            break;
+    }
+}
+
+void populateFlintPoly(
+    fmpq_mpoly_t poly, fmpq_mpoly_ctx_t ctx, const Metadata& expr,
+    FlintPolyState& state, NodeStack& stack, NodePool& pool) {
+    fmpq_t coeff;
+    fmpq_init(coeff);
+
+    auto pushTerm = [&](const Metadata& term) {
+        for(size_t i = 0; i < state.vars.size(); ++i)
+            state.exp[i] = static_cast<ulong>(state.vars[i].bias);
+        if(isExactNumber(term.type)){
+            setFmpqFromNode(coeff, term);
+        }else if(term.type == TypeScalarMul){
+            fmpq_one(coeff);
+            for(const Metadata* f : NaryNode::downcast(term).kids()){
+                if(isExactNumber(f->type)){
+                    setFmpqFromNode(coeff, *f);
+                }else{
+                    const FactorDecomp d = decomposeFactor(*f, stack, pool);
+                    const size_t var_id = state.lookupVar(*d.base, pool);
+                    const ulong step = static_cast<ulong>(d.exp_num * (state.vars[var_id].lcm / d.exp_den));
+                    if(d.neg){
+                        ASSERT(state.exp[var_id] >= step);
+                        state.exp[var_id] -= step;
+                    }else{
+                        state.exp[var_id] += step;
+                    }
+                }
+            }
+        }else{
+            fmpq_one(coeff);
+            const FactorDecomp d = decomposeFactor(term, stack, pool);
+            const size_t var_id = state.lookupVar(*d.base, pool);
+            const ulong step = static_cast<ulong>(d.exp_num * (state.vars[var_id].lcm / d.exp_den));
+            if(d.neg){
+                ASSERT(state.exp[var_id] >= step);
+                state.exp[var_id] -= step;
+            }else{
+                state.exp[var_id] += step;
+            }
+        }
+        fmpq_mpoly_push_term_fmpq_ui(poly, coeff, state.exp.data(), ctx);
+    };
+
+    if(expr.type == TypeScalarAdd){
+        for(const Metadata* term : NaryNode::downcast(expr).kids()) pushTerm(*term);
+    }else{
+        pushTerm(expr);
+    }
+
+    fmpq_clear(coeff);
+    fmpq_mpoly_sort_terms(poly, ctx);
+    fmpq_mpoly_combine_like_terms(poly, ctx);
+}
+
+const Metadata& nodeFromFmpz(const fmpz_t z, NodePool& pool) {
+    if(!COEFF_IS_MPZ(*z)){
+        const slong v = *z;
+        return (v >= 0)
+            ? Integer::memoiseIntPositive(static_cast<uint64_t>(v), pool).metadata
+            : Integer::memoiseIntNegative(static_cast<uint64_t>(-v), pool).metadata;
+    }
+    mpz_t mz;
+    mpz_init(mz);
+    fmpz_get_mpz(mz, z);
+    return Integer::memoiseIntWithOwnership(*mz, pool);
+}
+
+const Metadata& nodeFromFmpq(const fmpq_t q, NodePool& pool) {
+    if(!COEFF_IS_MPZ(*fmpq_numref(q)) && !COEFF_IS_MPZ(*fmpq_denref(q))){
+        const slong num = *fmpq_numref(q);
+        const slong den = *fmpq_denref(q);
+        if(den == 1){
+            return (num >= 0)
+                ? Integer::memoiseIntPositive(static_cast<uint64_t>(num), pool).metadata
+                : Integer::memoiseIntNegative(static_cast<uint64_t>(-num), pool).metadata;
+        }
+        return (num >= 0)
+            ? Rational::memoiseRationalPositiveAlreadyReduced(
+                  NativeRational(static_cast<uint64_t>(num), static_cast<uint64_t>(den)), pool)
+            : Rational::memoiseRationalNegativeAlreadyReduced(
+                  NativeRational(static_cast<uint64_t>(-num), static_cast<uint64_t>(den)), pool);
+    }
+    mpq_t mq;
+    mpq_init(mq);
+    fmpq_get_mpq(mq, q);
+    // Transfer ownership of mq's limbs directly to Rational::memoiseRatWithOwnership.
+    return Rational::memoiseRatWithOwnership(*mq, pool);
+}
+
+const Metadata& buildSingleVarNode(const PolyVar& v, NodeStack& stack, NodePool& pool) {
+    if(v.lcm == 1) return *v.base;
+    return scalarPow(
+        *v.base,
+        Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(1, v.lcm), pool),
+        stack, pool);
+}
+
+void populateFmpqPoly(
+    fmpq_poly_t poly, const Metadata& expr, const PolyVar& var,
+    NodeStack& stack, NodePool& pool) {
+    fmpq_t coeff, existing;
+    fmpq_init(coeff);
+    fmpq_init(existing);
+
+    auto pushTerm = [&](const Metadata& term) {
+        slong deg = static_cast<slong>(var.bias);
+        if(isExactNumber(term.type)){
+            setFmpqFromNode(coeff, term);
+        }else if(term.type == TypeScalarMul){
+            fmpq_one(coeff);
+            for(const Metadata* f : NaryNode::downcast(term).kids()){
+                if(isExactNumber(f->type)){
+                    setFmpqFromNode(coeff, *f);
+                }else{
+                    const FactorDecomp d = decomposeFactor(*f, stack, pool);
+                    const slong step = static_cast<slong>(d.exp_num * (var.lcm / d.exp_den));
+                    deg = d.neg ? (deg - step) : (deg + step);
+                }
+            }
+        }else{
+            fmpq_one(coeff);
+            const FactorDecomp d = decomposeFactor(term, stack, pool);
+            const slong step = static_cast<slong>(d.exp_num * (var.lcm / d.exp_den));
+            deg = d.neg ? (deg - step) : (deg + step);
+        }
+        ASSERT(deg >= 0);
+        fmpq_poly_get_coeff_fmpq(existing, poly, deg);
+        if(!fmpq_is_zero(existing)) fmpq_add(coeff, coeff, existing);
+        fmpq_poly_set_coeff_fmpq(poly, deg, coeff);
+    };
+
+    if(expr.type == TypeScalarAdd){
+        for(const Metadata* term : NaryNode::downcast(expr).kids()) pushTerm(*term);
+    }else{
+        pushTerm(expr);
+    }
+
+    fmpq_clear(coeff);
+    fmpq_clear(existing);
+}
+
+const Metadata& nodeFromFmpqPoly(
+    const fmpq_poly_t poly, const Metadata& var_node, NodeStack& stack, NodePool& pool) {
+    const slong len = fmpq_poly_length(poly);
+    if(len == 0) return Integer::getStaticMemoisedPositive(0);
+
+    fmpq_t coeff;
+    fmpq_init(coeff);
+
+    auto sum_frame = stack.frame();
+    for(slong d = 0; d < len; ++d){
+        fmpq_poly_get_coeff_fmpq(coeff, poly, d);
+        if(fmpq_is_zero(coeff)) continue;
+        if(d == 0){
+            sum_frame.push(nodeFromFmpq(coeff, pool));
+        }else{
+            const Metadata& vpow = (d == 1)
+                ? var_node
+                : scalarPow(var_node, Integer::memoiseIntPositive(static_cast<uint64_t>(d), pool), stack, pool);
+            sum_frame.push(fmpq_is_one(coeff) ? vpow : scalarMul(nodeFromFmpq(coeff, pool), vpow, stack, pool));
+        }
+    }
+
+    fmpq_clear(coeff);
+    return scalarAdd(sum_frame, stack, pool);
+}
+
+const Metadata& nodeFromFmpzPoly(
+    const fmpz_poly_t poly, const Metadata& var_node, NodeStack& stack, NodePool& pool) {
+    const slong len = fmpz_poly_length(poly);
+    if(len == 0) return Integer::getStaticMemoisedPositive(0);
+
+    auto sum_frame = stack.frame();
+    for(slong d = 0; d < len; ++d){
+        const fmpz* c = fmpz_poly_get_coeff_ptr(poly, d);
+        if(!c || fmpz_is_zero(c)) continue;
+        if(d == 0){
+            sum_frame.push(nodeFromFmpz(c, pool));
+        }else{
+            const Metadata& vpow = (d == 1)
+                ? var_node
+                : scalarPow(var_node, Integer::memoiseIntPositive(static_cast<uint64_t>(d), pool), stack, pool);
+            sum_frame.push(fmpz_is_one(c) ? vpow : scalarMul(nodeFromFmpz(c, pool), vpow, stack, pool));
+        }
+    }
+
+    return scalarAdd(sum_frame, stack, pool);
+}
+
+const Metadata& nodeFromFlintPoly(
+    const fmpq_mpoly_t poly, fmpq_mpoly_ctx_t ctx,
+    const std::vector<const Metadata*>& var_nodes, std::vector<ulong>& exp_buf,
+    NodeStack& stack, NodePool& pool) {
+    const slong len = fmpq_mpoly_length(poly, ctx);
+    if(len == 0) return Integer::getStaticMemoisedPositive(0);
+
+    fmpq_t coeff;
+    fmpq_init(coeff);
+
+    auto sum_frame = stack.frame();
+    for(slong i = 0; i < len; ++i){
+        fmpq_mpoly_get_term_coeff_fmpq(coeff, poly, i, ctx);
+        fmpq_mpoly_get_term_exp_ui(exp_buf.data(), poly, i, ctx);
+
+        const Metadata* term;
+        {
+            auto mul_frame = stack.frame();
+            if(!fmpq_is_one(coeff))
+                mul_frame.push(nodeFromFmpq(coeff, pool));
+            for(size_t v = 0; v < var_nodes.size(); ++v){
+                if(exp_buf[v] == 0) continue;
+                if(exp_buf[v] == 1){
+                    mul_frame.push(*var_nodes[v]);
+                }else{
+                    mul_frame.push(scalarPow(
+                        *var_nodes[v],
+                        Integer::memoiseIntPositive(static_cast<uint64_t>(exp_buf[v]), pool),
+                        stack, pool));
+                }
+            }
+            term = &scalarMul(mul_frame, stack, pool);
+        }
+        sum_frame.push(*term);
+    }
+
+    fmpq_clear(coeff);
+    return scalarAdd(sum_frame, stack, pool);
+}
+
+std::vector<const Metadata*> buildVarNodes(
+    const FlintPolyState& state, NodeStack& stack, NodePool& pool) {
+    std::vector<const Metadata*> var_nodes;
+    var_nodes.reserve(state.vars.size());
+    for(const PolyVar& v : state.vars){
+        if(v.lcm == 1){
+            var_nodes.push_back(v.base);
+        }else{
+            var_nodes.push_back(&scalarPow(
+                *v.base,
+                Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(1, v.lcm), pool),
+                stack, pool));
+        }
+    }
+    return var_nodes;
+}
+
+/// Try to build the polynomial relation `u.base - u^(u.lcm) = 0` inside `ctx` for a radical
+/// variable `u = (u.base)^(1 / u.lcm)`. Returns true iff every variable in `u.base` exists in
+/// `state.vars` with `lcm == 1` and `bias == 0`.
+bool buildRootRelationPoly(
+    fmpq_mpoly_t rel, fmpq_mpoly_ctx_t ctx, size_t u_idx,
+    FlintPolyState& state, NodeStack& stack, NodePool& pool) {
+    const PolyVar& u = state.vars[u_idx];
+    if(u.lcm < 2 || u.bias != 0 || u.base->type != TypeScalarAdd) return false;
+
+    const NaryNode& add = NaryNode::downcast(*u.base);
+    auto& scratch = pool.scratchSpace();
+
+    // Verify all inner factors are already registered in `state.vars` before `u_idx`.
+    auto checkFactor = [&](const Metadata& f) -> bool {
+        if(isExactNumber(f.type)) return true;
+        const FactorDecomp d = decomposeFactor(f, stack, pool);
+        if(d.neg || d.exp_den != 1) return false;
+        const uint32_t slot = scratch[d.base->index].link;
+        if(slot == 0 || slot > state.vars.size()) return false;
+        const size_t vid = static_cast<size_t>(slot - 1);
+        return vid < u_idx && state.vars[vid].base == d.base && state.vars[vid].lcm == 1 && state.vars[vid].bias == 0;
+    };
+
+    for(const Metadata* term : add.kids()){
+        if(isExactNumber(term->type)) continue;
+        if(term->type == TypeScalarMul){
+            for(const Metadata* f : NaryNode::downcast(*term).kids())
+                if(!checkFactor(*f)) return false;
+        }else{
+            if(!checkFactor(*term)) return false;
+        }
+    }
+
+    // Build `u.base` without bias shifts (checked above: all used vars have bias == 0).
+    fmpq_mpoly_zero(rel, ctx);
+    fmpq_t coeff;
+    fmpq_init(coeff);
+    for(const Metadata* term : add.kids()){
+        std::fill(state.exp.begin(), state.exp.end(), ulong{0});
+        if(isExactNumber(term->type)){
+            setFmpqFromNode(coeff, *term);
+        }else if(term->type == TypeScalarMul){
+            fmpq_one(coeff);
+            for(const Metadata* f : NaryNode::downcast(*term).kids()){
+                if(isExactNumber(f->type)){
+                    setFmpqFromNode(coeff, *f);
+                }else{
+                    const FactorDecomp d = decomposeFactor(*f, stack, pool);
+                    state.exp[state.lookupVar(*d.base, pool)] += static_cast<ulong>(d.exp_num);
+                }
+            }
+        }else{
+            fmpq_one(coeff);
+            const FactorDecomp d = decomposeFactor(*term, stack, pool);
+            state.exp[state.lookupVar(*d.base, pool)] += static_cast<ulong>(d.exp_num);
+        }
+        fmpq_mpoly_push_term_fmpq_ui(rel, coeff, state.exp.data(), ctx);
+    }
+    fmpq_clear(coeff);
+    fmpq_mpoly_sort_terms(rel, ctx);
+    fmpq_mpoly_combine_like_terms(rel, ctx);
+
+    // Subtract u^(u.lcm).
+    fmpq_mpoly_t u_pow;
+    fmpq_mpoly_init(u_pow, ctx);
+    fmpq_mpoly_gen(u_pow, static_cast<slong>(u_idx), ctx);
+    fmpq_mpoly_pow_ui(u_pow, u_pow, static_cast<ulong>(u.lcm), ctx);
+    fmpq_mpoly_sub(rel, rel, u_pow, ctx);
+    fmpq_mpoly_clear(u_pow, ctx);
+    return !fmpq_mpoly_is_zero(rel, ctx);
+}
+
+/// Reduce `poly` modulo all representable radical relations `u.base - u^(u.lcm) = 0`.
+/// Returns true iff `poly` changed.
+bool reducePolyModRoots(
+    fmpq_mpoly_t poly, fmpq_mpoly_ctx_t ctx,
+    FlintPolyState& state, NodeStack& stack, NodePool& pool) {
+    bool changed = false;
+    fmpq_mpoly_t rel, q, r;
+    fmpq_mpoly_init(rel, ctx);
+    fmpq_mpoly_init(q, ctx);
+    fmpq_mpoly_init(r, ctx);
+    for(size_t u_idx = 0; u_idx < state.vars.size(); ++u_idx){
+        if(!buildRootRelationPoly(rel, ctx, u_idx, state, stack, pool)) continue;
+        fmpq_mpoly_divrem(q, r, poly, rel, ctx);
+        if(!fmpq_mpoly_is_zero(q, ctx)){
+            fmpq_mpoly_swap(poly, r, ctx);
+            changed = true;
+        }
+    }
+    fmpq_mpoly_clear(rel, ctx);
+    fmpq_mpoly_clear(q, ctx);
+    fmpq_mpoly_clear(r, ctx);
+    return changed;
+}
+
+}  // namespace
+
+std::pair<const Metadata*, const Metadata*> attemptPolynomialFractionReduction(
+    const Metadata& num, const Metadata& den, NodeStack& stack, NodePool& pool) {
+    FlintPolyState state;
+
+    resetScratchForExpr(num, stack, pool);
+    resetScratchForExpr(den, stack, pool);
+    collectVarsFromExpr(num, state, stack, pool);
+    collectVarsFromExpr(den, state, stack, pool);
+
+    if(state.abort || state.vars.empty()) return {nullptr, nullptr};
+
+    // Fast univariate path via FLINT `fmpq_poly` (avoids multivariate context & monomial packing).
+    if(state.vars.size() == 1){
+        fmpq_poly_t num_poly, den_poly, gcd;
+        fmpq_poly_init(num_poly);
+        fmpq_poly_init(den_poly);
+        fmpq_poly_init(gcd);
+
+        populateFmpqPoly(num_poly, num, state.vars[0], stack, pool);
+        populateFmpqPoly(den_poly, den, state.vars[0], stack, pool);
+        fmpq_poly_gcd(gcd, num_poly, den_poly);
+
+        std::pair<const Metadata*, const Metadata*> result{nullptr, nullptr};
+        if(fmpq_poly_degree(gcd) >= 1){
+            fmpq_poly_t red_num, red_den;
+            fmpq_poly_init(red_num);
+            fmpq_poly_init(red_den);
+            fmpq_poly_div(red_num, num_poly, gcd);
+            fmpq_poly_div(red_den, den_poly, gcd);
+            const Metadata& var_node = buildSingleVarNode(state.vars[0], stack, pool);
+            result = {
+                &nodeFromFmpqPoly(red_num, var_node, stack, pool),
+                &nodeFromFmpqPoly(red_den, var_node, stack, pool)
+            };
+            fmpq_poly_clear(red_num);
+            fmpq_poly_clear(red_den);
+        }
+
+        fmpq_poly_clear(num_poly);
+        fmpq_poly_clear(den_poly);
+        fmpq_poly_clear(gcd);
+        return result;
+    }
+
+    state.sortRootsLast(pool);
+
+    state.exp.resize(state.vars.size());
+    fmpq_mpoly_ctx_t ctx;
+    fmpq_mpoly_ctx_init(ctx, static_cast<slong>(state.vars.size()), ORD_LEX);
+
+    fmpq_mpoly_t num_poly, den_poly, gcd, reduced_num, reduced_den;
+    fmpq_mpoly_init(num_poly, ctx);
+    fmpq_mpoly_init(den_poly, ctx);
+    fmpq_mpoly_init(gcd, ctx);
+    fmpq_mpoly_init(reduced_num, ctx);
+    fmpq_mpoly_init(reduced_den, ctx);
+
+    populateFlintPoly(num_poly, ctx, num, state, stack, pool);
+    populateFlintPoly(den_poly, ctx, den, state, stack, pool);
+
+    bool ok = fmpq_mpoly_gcd_cofactors(gcd, reduced_num, reduced_den, num_poly, den_poly, ctx) != 0;
+
+    // If direct GCD is trivial, try reducing modulo radical relations (e.g. u^2 = x^2 + 1).
+    if(!ok || fmpq_mpoly_is_one(gcd, ctx)){
+        const bool c1 = reducePolyModRoots(num_poly, ctx, state, stack, pool);
+        const bool c2 = reducePolyModRoots(den_poly, ctx, state, stack, pool);
+        if(c1 || c2)
+            ok = fmpq_mpoly_gcd_cofactors(gcd, reduced_num, reduced_den, num_poly, den_poly, ctx) != 0;
+    }
+
+    std::pair<const Metadata*, const Metadata*> result{nullptr, nullptr};
+    if(ok && !fmpq_mpoly_is_one(gcd, ctx)){
+        const auto var_nodes = buildVarNodes(state, stack, pool);
+        const Metadata& new_num = nodeFromFlintPoly(reduced_num, ctx, var_nodes, state.exp, stack, pool);
+        const Metadata& new_den = nodeFromFlintPoly(reduced_den, ctx, var_nodes, state.exp, stack, pool);
+        result = {&new_num, &new_den};
+    }
+
+    fmpq_mpoly_clear(num_poly, ctx);
+    fmpq_mpoly_clear(den_poly, ctx);
+    fmpq_mpoly_clear(gcd, ctx);
+    fmpq_mpoly_clear(reduced_num, ctx);
+    fmpq_mpoly_clear(reduced_den, ctx);
+    fmpq_mpoly_ctx_clear(ctx);
+
+    return result;
+}
+
+static const Metadata* tryExtractRootFromFlintPoly(
+    const fmpq_mpoly_t poly, fmpq_mpoly_ctx_t ctx, uint64_t n,
+    const FlintPolyState& state, std::vector<ulong>& exp_buf,
+    NodeStack& stack, NodePool& pool) {
+    // Fast path for square root via `fmpq_mpoly_sqrt`.
+    if(n == 2){
+        fmpq_mpoly_t root;
+        fmpq_mpoly_init(root, ctx);
+        const Metadata* ans = nullptr;
+        if(fmpq_mpoly_sqrt(root, poly, ctx)){
+            const auto var_nodes = buildVarNodes(state, stack, pool);
+            ans = &nodeFromFlintPoly(root, ctx, var_nodes, exp_buf, stack, pool);
+        }
+        fmpq_mpoly_clear(root, ctx);
+        if(ans) return ans;
+    }
+
+    // General n-th root via `fmpq_mpoly_factor`.
+    fmpq_mpoly_factor_t factored;
+    fmpq_mpoly_factor_init(factored, ctx);
+    const Metadata* ans = nullptr;
+    if(fmpq_mpoly_factor(factored, poly, ctx)){
+        const slong num_factors = fmpq_mpoly_factor_length(factored, ctx);
+        bool all_divisible = (num_factors > 0);
+        for(slong i = 0; i < num_factors; ++i){
+            if(fmpq_mpoly_factor_get_exp_si(factored, i, ctx) % static_cast<slong>(n) != 0){
+                all_divisible = false;
+                break;
+            }
+        }
+        if(all_divisible){
+            fmpq_t constant;
+            fmpq_init(constant);
+            fmpq_mpoly_factor_get_constant_fmpq(constant, factored, ctx);
+
+            // Even root of a negative-semidefinite polynomial has no real root; do not emit (-1)^(1/n).
+            if((n & 1ULL) == 0 && fmpq_sgn(constant) < 0){
+                fmpq_clear(constant);
+                fmpq_mpoly_factor_clear(factored, ctx);
+                return nullptr;
+            }
+
+            const auto var_nodes = buildVarNodes(state, stack, pool);
+            auto mul_frame = stack.frame();
+
+            if(!fmpq_is_one(constant)){
+                const Metadata& c_node = nodeFromFmpq(constant, pool);
+                mul_frame.push(scalarPow(
+                    c_node,
+                    Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(1, n), pool),
+                    stack, pool));
+            }
+            fmpq_clear(constant);
+
+            fmpq_mpoly_t factor_base;
+            fmpq_mpoly_init(factor_base, ctx);
+            for(slong i = 0; i < num_factors; ++i){
+                const slong exp = fmpq_mpoly_factor_get_exp_si(factored, i, ctx) / static_cast<slong>(n);
+                fmpq_mpoly_factor_get_base(factor_base, factored, i, ctx);
+                const Metadata& f_node = nodeFromFlintPoly(factor_base, ctx, var_nodes, exp_buf, stack, pool);
+                if(exp == 1){
+                    mul_frame.push(f_node);
+                }else{
+                    mul_frame.push(scalarPow(
+                        f_node,
+                        Integer::memoiseIntPositive(static_cast<uint64_t>(exp), pool),
+                        stack, pool));
+                }
+            }
+            fmpq_mpoly_clear(factor_base, ctx);
+
+            ans = &scalarMul(mul_frame, stack, pool);
+        }
+    }
+    fmpq_mpoly_factor_clear(factored, ctx);
+    return ans;
+}
+
+const Metadata* attemptPolynomialRoot(
+    const Metadata& node, uint64_t n, NodeStack& stack, NodePool& pool) {
+    ASSERT(node.type == TypeScalarAdd);
+    if(n < 2 || n > static_cast<uint64_t>(std::numeric_limits<slong>::max())) return nullptr;
+
+    FlintPolyState state;
+    resetScratchForExpr(node, stack, pool);
+    collectVarsFromExpr(node, state, stack, pool);
+    if(state.abort || state.vars.empty()) return nullptr;
+
+    // Fast univariate path via FLINT `fmpq_poly` / `fmpz_poly`.
+    if(state.vars.size() == 1){
+        fmpq_poly_t poly;
+        fmpq_poly_init(poly);
+        populateFmpqPoly(poly, node, state.vars[0], stack, pool);
+
+        fmpz_poly_t zpoly;
+        fmpz_poly_init(zpoly);
+        fmpz_t zden;
+        fmpz_init(zden);
+        fmpq_poly_get_numerator(zpoly, poly);
+        fmpq_poly_get_denominator(zden, poly);
+        fmpq_poly_clear(poly);
+
+        const Metadata* result = nullptr;
+        const Metadata& var_node = buildSingleVarNode(state.vars[0], stack, pool);
+
+        if(n == 2 && fmpz_is_square(zden)){
+            fmpz_poly_t zroot;
+            fmpz_poly_init(zroot);
+            if(fmpz_poly_sqrt(zroot, zpoly)){
+                const Metadata& num_node = nodeFromFmpzPoly(zroot, var_node, stack, pool);
+                if(fmpz_is_one(zden)){
+                    result = &num_node;
+                }else{
+                    fmpz_t zden_root;
+                    fmpz_init(zden_root);
+                    fmpz_sqrt(zden_root, zden);
+                    result = &scalarDiv(num_node, nodeFromFmpz(zden_root, pool), stack, pool);
+                    fmpz_clear(zden_root);
+                }
+            }
+            fmpz_poly_clear(zroot);
+        }
+
+        if(!result){
+            fmpz_poly_factor_t fac;
+            fmpz_poly_factor_init(fac);
+            fmpz_poly_factor(fac, zpoly);
+
+            bool all_divisible = (fac->num > 0);
+            for(slong i = 0; i < fac->num; ++i){
+                if(fac->exp[i] % static_cast<slong>(n) != 0){
+                    all_divisible = false;
+                    break;
+                }
+            }
+            if(all_divisible && !((n & 1ULL) == 0 && fmpz_sgn(&fac->c) < 0)){
+                auto mul_frame = stack.frame();
+
+                fmpq_t constant;
+                fmpq_init(constant);
+                fmpq_set_fmpz_frac(constant, &fac->c, zden);
+                if(!fmpq_is_one(constant)){
+                    mul_frame.push(scalarPow(
+                        nodeFromFmpq(constant, pool),
+                        Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(1, n), pool),
+                        stack, pool));
+                }
+                fmpq_clear(constant);
+
+                for(slong i = 0; i < fac->num; ++i){
+                    const slong exp = fac->exp[i] / static_cast<slong>(n);
+                    const Metadata& f_node = nodeFromFmpzPoly(&fac->p[i], var_node, stack, pool);
+                    if(exp == 1){
+                        mul_frame.push(f_node);
+                    }else{
+                        mul_frame.push(scalarPow(
+                            f_node,
+                            Integer::memoiseIntPositive(static_cast<uint64_t>(exp), pool),
+                            stack, pool));
+                    }
+                }
+                result = &scalarMul(mul_frame, stack, pool);
+            }
+            fmpz_poly_factor_clear(fac);
+        }
+
+        fmpz_poly_clear(zpoly);
+        fmpz_clear(zden);
+
+        if(result && state.vars[0].bias != 0){
+            const PolyVar& v = state.vars[0];
+            const Metadata& exp_node = Rational::memoiseRationalNegative(NativeRational(v.bias, v.lcm * n), pool);
+            result = &scalarMul(*result, scalarPow(*v.base, exp_node, stack, pool), stack, pool);
+        }
+        return result;
+    }
+
+    state.sortRootsLast(pool);
+
+    state.exp.resize(state.vars.size());
+    fmpq_mpoly_ctx_t ctx;
+    fmpq_mpoly_ctx_init(ctx, static_cast<slong>(state.vars.size()), ORD_LEX);
+
+    fmpq_mpoly_t poly;
+    fmpq_mpoly_init(poly, ctx);
+    populateFlintPoly(poly, ctx, node, state, stack, pool);
+
+    const Metadata* result = tryExtractRootFromFlintPoly(poly, ctx, n, state, state.exp, stack, pool);
+
+    // If direct root failed, try reducing modulo radical relations (e.g. u^2 = x + 1).
+    if(!result && reducePolyModRoots(poly, ctx, state, stack, pool))
+        result = tryExtractRootFromFlintPoly(poly, ctx, n, state, state.exp, stack, pool);
+
+    // Undo negative-exponent bias shift: node^(1/n) = root_shifted * ∏ base_i^(-bias_i / (lcm_i * n)).
+    if(result){
+        bool has_bias = false;
+        for(const PolyVar& v : state.vars)
+            if(v.bias != 0){ has_bias = true; break; }
+
+        if(has_bias){
+            auto mul_frame = stack.frame();
+            mul_frame.push(*result);
+            for(const PolyVar& v : state.vars){
+                if(v.bias == 0) continue;
+                const uint64_t den = v.lcm * n;
+                const Metadata& exp_node = Rational::memoiseRationalNegative(NativeRational(v.bias, den), pool);
+                mul_frame.push(scalarPow(*v.base, exp_node, stack, pool));
+            }
+            result = &scalarMul(mul_frame, stack, pool);
+        }
+    }
+
+    fmpq_mpoly_clear(poly, ctx);
+    fmpq_mpoly_ctx_clear(ctx);
+    return result;
+}
+
+}  // namespace Node
+
+}  // namespace KiCAS2
