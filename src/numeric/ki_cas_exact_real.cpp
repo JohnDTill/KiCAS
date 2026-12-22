@@ -109,6 +109,13 @@ inline void mpzInitSetSignedU64(mpz_t rop, uint64_t mag, bool negative) {
 }
 
 inline void mpzInitSetSignedU128(mpz_t rop, uint64_t hi, uint64_t lo, bool negative) {
+    ASSERT(hi != 0ULL);
+#if GMP_NUMB_BITS == 64 && GMP_NAIL_BITS == 0
+    mpz_init2(rop, 128);
+    rop->_mp_d[0] = static_cast<mp_limb_t>(lo);
+    rop->_mp_d[1] = static_cast<mp_limb_t>(hi);
+    rop->_mp_size = negative ? -2 : 2;
+#else
     mpz_init_set_u64(rop, hi);
     mpz_mul_2exp(rop, rop, 64);
     if(lo != 0){
@@ -117,7 +124,8 @@ inline void mpzInitSetSignedU128(mpz_t rop, uint64_t hi, uint64_t lo, bool negat
         mpz_add(rop, rop, tmp);
         mpz_clear(tmp);
     }
-    if(negative && (hi != 0 || lo != 0)) mpz_neg_inplace(rop);
+    if(negative) mpz_neg_inplace(rop);
+#endif
 }
 
 inline void mpqInitSetRatU64(mpq_t rop, uint64_t num, uint64_t den, bool negative) {
@@ -446,6 +454,30 @@ KICAS_NOINLINE void ExactReal::addU64ToBig(uint64_t mag, bool negative) {
 }
 
 KICAS_NOINLINE void ExactReal::addRatU64ToBig(uint64_t num, uint64_t den, bool negative) {
+    if(tag == Tag::BigInt){
+        const __mpz_struct old_z = s.z;
+        s.q._mp_num = old_z;
+        if(den <= std::numeric_limits<unsigned long>::max()){
+            mpz_mul_ui(mpq_numref(&s.q), mpq_numref(&s.q), static_cast<unsigned long>(den));
+            mpz_init_set_ui(mpq_denref(&s.q), static_cast<unsigned long>(den));
+        }else{
+            mpz_init_set_u64(mpq_denref(&s.q), den);
+            mpz_mul(mpq_numref(&s.q), mpq_numref(&s.q), mpq_denref(&s.q));
+        }
+        if(num <= std::numeric_limits<unsigned long>::max()){
+            if(negative) mpz_sub_ui(mpq_numref(&s.q), mpq_numref(&s.q), static_cast<unsigned long>(num));
+            else mpz_add_ui(mpq_numref(&s.q), mpq_numref(&s.q), static_cast<unsigned long>(num));
+        }else{
+            mpz_t tmp_n;
+            mpz_init_set_u64(tmp_n, num);
+            if(negative) mpz_sub(mpq_numref(&s.q), mpq_numref(&s.q), tmp_n);
+            else mpz_add(mpq_numref(&s.q), mpq_numref(&s.q), tmp_n);
+            mpz_clear(tmp_n);
+        }
+        tag = Tag::BigRat;
+        if(num != 1ULL) mpq_canonicalize(&s.q);
+        return;
+    }
     promoteToBigRat();
     mpq_t tmp;
     mpqInitSetRatU64(tmp, num, den, negative);
