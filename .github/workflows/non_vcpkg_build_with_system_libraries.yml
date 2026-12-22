@@ -12,7 +12,7 @@ jobs:
       - name: Setup
         run: |
           sudo apt-get update
-          sudo apt-get install -y libflint-dev catch2
+          sudo apt-get install -y libflint-dev libmimalloc-dev catch2
       - name: Configure
         run: cmake -S . -B build_test -D DO_NOT_TEST_GMP_LEAKS=ON
       - name: Build
