@@ -3,7 +3,10 @@
 #include "ki_cas_big_num_wrapper.h"
 #include "ki_cas_exact_real.h"
 #include "ki_cas_integer_factor.h"
+#include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
+
+#include <cmath>
 #include "ki_cas_node_pool.h"
 #include "ki_cas_node_rationals.h"
 #include "ki_cas_printer.h"
@@ -262,6 +265,58 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
         ExactReal sh64_b = ExactReal::fromRational(1, 6000000038ULL);  // 2 * 3000000019
         sh64_a += sh64_b;
         REQUIRE(sh64_a.getTag() == ExactReal::Tag::Rat64Pos);
+    }
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+
+    SECTION("FloatingPoint absorption, stickiness, and Zero*Float rules") {
+        NodePool pool;
+
+        // Float absorbs exact rational and stays sticky even at 0.0
+        ExactReal f = ExactReal::fromRational(1, 2);
+        f += ExactReal(static_cast<FloatingPoint>(1.5));
+        REQUIRE(f.getTag() == ExactReal::Tag::Float);
+        REQUIRE(FloatNode::downcast(f.memoise(pool)).payload == static_cast<FloatingPoint>(2.0));
+
+        f -= ExactReal(2);
+        REQUIRE(f.getTag() == ExactReal::Tag::Float);
+        REQUIRE(f.isZero());
+        REQUIRE(!f.isInteger());
+
+        // Zero * finite Float -> exact Zero
+        ExactReal z(0);
+        z *= ExactReal(static_cast<FloatingPoint>(3.5));
+        REQUIRE(z.getTag() == ExactReal::Tag::Zero);
+
+        // finite Float * Zero -> exact Zero
+        ExactReal f2(static_cast<FloatingPoint>(3.5));
+        f2 *= ExactReal(0);
+        REQUIRE(f2.getTag() == ExactReal::Tag::Zero);
+
+        // Zero * Inf / NaN -> Float(NaN)
+        ExactReal z_inf(0);
+        z_inf *= ExactReal(std::numeric_limits<FloatingPoint>::infinity());
+        REQUIRE(z_inf.getTag() == ExactReal::Tag::Float);
+        REQUIRE(std::isnan(FloatNode::downcast(z_inf.memoise(pool)).payload));
+
+        ExactReal inf_z(std::numeric_limits<FloatingPoint>::infinity());
+        inf_z *= ExactReal(0);
+        REQUIRE(inf_z.getTag() == ExactReal::Tag::Float);
+        REQUIRE(std::isnan(FloatNode::downcast(inf_z.memoise(pool)).payload));
+
+        // BigInt / BigRat + Float frees GMP cleanly
+        ExactReal big(INT64_MAX);
+        big *= ExactReal(INT64_MAX);
+        REQUIRE(big.getTag() == ExactReal::Tag::BigInt);
+        big.addNode(Float::memoiseFloat(static_cast<FloatingPoint>(1.0), pool));
+        REQUIRE(big.getTag() == ExactReal::Tag::Float);
+
+        // Direct node folding with FloatNode
+        ExactReal nf(0);
+        nf.addNode(Integer::getStaticMemoisedPositive(3));
+        nf.addNode(Float::memoiseFloat(static_cast<FloatingPoint>(0.25), pool));
+        nf.mulNode(Rational::getStaticMemoisedPositive(1, 2));
+        REQUIRE(nf.getTag() == ExactReal::Tag::Float);
+        REQUIRE(FloatNode::downcast(nf.memoise(pool)).payload == static_cast<FloatingPoint>(1.625));
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }

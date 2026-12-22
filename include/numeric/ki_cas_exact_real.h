@@ -1,12 +1,15 @@
 #ifndef KI_CAS_EXACT_REAL_H
 #define KI_CAS_EXACT_REAL_H
 
+#include "ki_cas_native_float.h"
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_template.h"
 #include "ki_cas_test_hooks.h"
 
+#include <cmath>
 #include <cstdint>
 #include <gmp.h>
+#include <limits>
 
 namespace KiCAS2 {
 
@@ -41,6 +44,7 @@ public:
         Zero     = 8,
         BigInt   = 9,
         BigRat   = 10,
+        Float    = 11,
     };
 
     struct Rat32Data {
@@ -61,6 +65,7 @@ private:
         Rat64Data r64;
         __mpz_struct z;
         __mpq_struct q;
+        FloatingPoint fp;
 
         constexpr Storage() noexcept : u32(0) {}
     };
@@ -126,6 +131,9 @@ private:
     void setRatU128(uint64_t hi, uint64_t lo, uint64_t den, bool negative);
     void promoteToBigInt();
     void promoteToBigRat();
+    FloatingPoint convertBigToFloatAndClear() noexcept;
+    FloatingPoint toFloatAndDestroy() noexcept;
+    FloatingPoint toFloat() const noexcept;
 
     template<bool RhsNeg> void addU64(uint64_t mag);
     template<bool RhsNeg> void addRat32(uint32_t num, uint32_t den);
@@ -157,6 +165,8 @@ private:
 
     void addNodeSlow(const Node::Metadata& node);
     void mulNodeSlow(const Node::Metadata& node);
+    void addFloatNode(const Node::Metadata& node);
+    void mulFloatNode(const Node::Metadata& node);
 
 public:
     constexpr ExactReal() noexcept = default;
@@ -175,6 +185,11 @@ public:
 
     explicit ExactReal(int64_t v) NOEXCEPT_IN_RELEASE { setSignedI64(v); }
 
+    explicit ExactReal(FloatingPoint v) noexcept {
+        s.fp = v;
+        tag = Tag::Float;
+    }
+
     ExactReal(ExactReal&& other) noexcept : tag(other.tag) {
         switch(tag){
             case Tag::Int32Pos:
@@ -188,6 +203,7 @@ public:
             case Tag::Zero:     break;
             case Tag::BigInt:   s.z   = other.s.z;   break;
             case Tag::BigRat:   s.q   = other.s.q;   break;
+            case Tag::Float:    s.fp  = other.s.fp;  break;
         }
         other.setZero();
     }
@@ -208,6 +224,7 @@ public:
                 case Tag::Zero:     break;
                 case Tag::BigInt:   s.z   = other.s.z;   break;
                 case Tag::BigRat:   s.q   = other.s.q;   break;
+                case Tag::Float:    s.fp  = other.s.fp;  break;
             }
             other.setZero();
         }
@@ -224,8 +241,11 @@ public:
 
     Tag getTag() const noexcept { return tag; }
 
+    bool isFloat() const noexcept { return tag == Tag::Float; }
+
     bool isZero() const noexcept {
         return tag == Tag::Zero ||
+               (tag == Tag::Float && s.fp == static_cast<FloatingPoint>(0.0)) ||
                (tag == Tag::BigInt && mpz_sgn(&s.z) == 0) ||
                (tag == Tag::BigRat && mpq_sgn(&s.q) == 0);
     }
@@ -237,6 +257,7 @@ public:
             case Tag::Rat64Pos: return s.r64.num == s.r64.den;
             case Tag::BigInt:   return mpz_cmp_ui(&s.z, 1) == 0;
             case Tag::BigRat:   return mpz_cmp(&s.q._mp_num, &s.q._mp_den) == 0;
+            case Tag::Float:    return s.fp == static_cast<FloatingPoint>(1.0);
             default:            return false;
         }
     }
@@ -248,6 +269,7 @@ public:
             case Tag::Rat64Neg: return s.r64.num == s.r64.den;
             case Tag::BigInt:   return mpz_cmp_si(&s.z, -1) == 0;
             case Tag::BigRat:   return mpz_sgn(&s.q._mp_num) < 0 && mpz_cmpabs(&s.q._mp_num, &s.q._mp_den) == 0;
+            case Tag::Float:    return s.fp == static_cast<FloatingPoint>(-1.0);
             default:            return false;
         }
     }
@@ -255,6 +277,7 @@ public:
     bool isNegative() const noexcept {
         if(tag < Tag::Zero) return isNativeNeg(tag);
         if(tag == Tag::Zero) return false;
+        if(tag == Tag::Float) return s.fp < static_cast<FloatingPoint>(0.0);
         return (tag == Tag::BigInt) ? (mpz_sgn(&s.z) < 0) : (mpq_sgn(&s.q) < 0);
     }
 
@@ -275,6 +298,8 @@ public:
                 return s.r64.den == 1 || (s.r64.num % s.r64.den == 0);
             case Tag::BigRat:
                 return mpz_divisible_p(&s.q._mp_num, &s.q._mp_den) != 0;
+            case Tag::Float:
+                return false;
         }
         return false;
     }

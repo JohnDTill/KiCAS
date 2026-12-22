@@ -1,10 +1,12 @@
 #include "ki_cas_exact_real.h"
 
 #include "ki_cas_big_num_wrapper.h"
+#include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_pool.h"
 #include "ki_cas_node_rationals.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <numeric>
@@ -137,7 +139,7 @@ inline void mpqInitSetRatU64(mpq_t rop, uint64_t num, uint64_t den, bool negativ
 }
 
 constexpr uint32_t tagPair(ExactReal::Tag a, ExactReal::Tag b) noexcept {
-    return static_cast<uint32_t>(a) * 11U + static_cast<uint32_t>(b);
+    return static_cast<uint32_t>(a) * 12U + static_cast<uint32_t>(b);
 }
 
 constexpr uint32_t nodePair(ExactReal::Tag a, Node::Type b) noexcept {
@@ -146,8 +148,10 @@ constexpr uint32_t nodePair(ExactReal::Tag a, Node::Type b) noexcept {
                   Node::TypeIntBig       == Node::TypeZero + 3 &&
                   Node::TypeRatNativePos == Node::TypeZero + 4 &&
                   Node::TypeRatNativeNeg == Node::TypeZero + 5 &&
-                  Node::TypeRatBig       == Node::TypeZero + 6);
-    return static_cast<uint32_t>(a) * 7U + (static_cast<uint32_t>(b) - static_cast<uint32_t>(Node::TypeZero));
+                  Node::TypeRatBig       == Node::TypeZero + 6 &&
+                  Node::TypeFloat        == Node::TypeZero + 7);
+    return (static_cast<uint32_t>(a) << 3) |
+           (static_cast<uint32_t>(b) - static_cast<uint32_t>(Node::TypeZero));
 }
 
 }  // namespace
@@ -333,7 +337,57 @@ void ExactReal::promoteToBigRat() {
         }
         case Tag::BigRat:
             break;
+        case Tag::Float:
+            ASSERT(false);
+            break;
     }
+}
+
+KICAS_NOINLINE FloatingPoint ExactReal::convertBigToFloatAndClear() noexcept {
+    if(tag == Tag::BigInt){
+        const FloatingPoint v = static_cast<FloatingPoint>(mpz_get_d(&s.z));
+        mpz_clear(&s.z);
+        return v;
+    }
+    const FloatingPoint v = static_cast<FloatingPoint>(mpq_get_d(&s.q));
+    mpq_clear(&s.q);
+    return v;
+}
+
+FloatingPoint ExactReal::toFloat() const noexcept {
+    switch(tag){
+        case Tag::Int32Pos: return static_cast<FloatingPoint>(s.u32);
+        case Tag::Int32Neg: return -static_cast<FloatingPoint>(s.u32);
+        case Tag::Rat32Pos: return static_cast<FloatingPoint>(s.r32.num) / static_cast<FloatingPoint>(s.r32.den);
+        case Tag::Rat32Neg: return -static_cast<FloatingPoint>(s.r32.num) / static_cast<FloatingPoint>(s.r32.den);
+        case Tag::Int64Pos: return static_cast<FloatingPoint>(s.u64);
+        case Tag::Int64Neg: return -static_cast<FloatingPoint>(s.u64);
+        case Tag::Rat64Pos: return static_cast<FloatingPoint>(s.r64.num) / static_cast<FloatingPoint>(s.r64.den);
+        case Tag::Rat64Neg: return -static_cast<FloatingPoint>(s.r64.num) / static_cast<FloatingPoint>(s.r64.den);
+        case Tag::Zero:     return static_cast<FloatingPoint>(0.0);
+        case Tag::BigInt:   return static_cast<FloatingPoint>(mpz_get_d(&s.z));
+        case Tag::BigRat:   return static_cast<FloatingPoint>(mpq_get_d(&s.q));
+        case Tag::Float:    return s.fp;
+    }
+    return static_cast<FloatingPoint>(0.0);
+}
+
+FloatingPoint ExactReal::toFloatAndDestroy() noexcept {
+    switch(tag){
+        case Tag::Int32Pos: return static_cast<FloatingPoint>(s.u32);
+        case Tag::Int32Neg: return -static_cast<FloatingPoint>(s.u32);
+        case Tag::Rat32Pos: return static_cast<FloatingPoint>(s.r32.num) / static_cast<FloatingPoint>(s.r32.den);
+        case Tag::Rat32Neg: return -static_cast<FloatingPoint>(s.r32.num) / static_cast<FloatingPoint>(s.r32.den);
+        case Tag::Int64Pos: return static_cast<FloatingPoint>(s.u64);
+        case Tag::Int64Neg: return -static_cast<FloatingPoint>(s.u64);
+        case Tag::Rat64Pos: return static_cast<FloatingPoint>(s.r64.num) / static_cast<FloatingPoint>(s.r64.den);
+        case Tag::Rat64Neg: return -static_cast<FloatingPoint>(s.r64.num) / static_cast<FloatingPoint>(s.r64.den);
+        case Tag::Zero:     return static_cast<FloatingPoint>(0.0);
+        case Tag::BigInt:
+        case Tag::BigRat:   return convertBigToFloatAndClear();
+        case Tag::Float:    return s.fp;
+    }
+    return static_cast<FloatingPoint>(0.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -383,6 +437,10 @@ ExactReal ExactReal::fromNode(const Node::Metadata& node) {
             mpq_set(&r.s.q, &BigRationalNode::downcast(node).payload);
             r.tag = Tag::BigRat;
             break;
+        case TypeFloat:
+            r.s.fp = FloatNode::downcast(node).payload;
+            r.tag = Tag::Float;
+            break;
         default:
             ASSERT(false);
             break;
@@ -393,6 +451,8 @@ ExactReal ExactReal::fromNode(const Node::Metadata& node) {
 void ExactReal::negate() noexcept {
     if(tag < Tag::Zero){
         tag = flipNativeSign(tag);
+    }else if(tag == Tag::Float){
+        s.fp = -s.fp;
     }else if(tag == Tag::BigInt){
         mpz_neg_inplace(&s.z);
     }else if(tag == Tag::BigRat){
@@ -442,6 +502,9 @@ void ExactReal::invert() {
             break;
         case Tag::BigRat:
             mpq_inv(&s.q, &s.q);
+            break;
+        case Tag::Float:
+            s.fp = static_cast<FloatingPoint>(1.0) / s.fp;
             break;
     }
 }
@@ -591,6 +654,10 @@ void ExactReal::addU64(uint64_t mag) {
         case Tag::BigInt:
         case Tag::BigRat:
             addU64ToBig(mag, RhsNeg);
+            return;
+        case Tag::Float:
+            if constexpr(RhsNeg) s.fp -= static_cast<FloatingPoint>(mag);
+            else s.fp += static_cast<FloatingPoint>(mag);
             return;
     }
 }
@@ -815,10 +882,20 @@ void ExactReal::addRat64(uint64_t num, uint64_t den) {
         case Tag::BigRat:
             addRatU64ToBig(num, den, RhsNeg);
             return;
+        case Tag::Float: {
+            const FloatingPoint v = static_cast<FloatingPoint>(num) / static_cast<FloatingPoint>(den);
+            if constexpr(RhsNeg) s.fp -= v;
+            else s.fp += v;
+            return;
+        }
     }
 }
 
 void ExactReal::addBigInt(const __mpz_struct& rhs) {
+    if(tag == Tag::Float){
+        s.fp += static_cast<FloatingPoint>(mpz_get_d(&rhs));
+        return;
+    }
     if(tag == Tag::Zero || tag == Tag::Int32Pos || tag == Tag::Int32Neg ||
        tag == Tag::Int64Pos || tag == Tag::Int64Neg || tag == Tag::BigInt){
         promoteToBigInt();
@@ -834,6 +911,10 @@ void ExactReal::addBigInt(const __mpz_struct& rhs) {
 }
 
 void ExactReal::addBigRat(const __mpq_struct& rhs) {
+    if(tag == Tag::Float){
+        s.fp += static_cast<FloatingPoint>(mpq_get_d(&rhs));
+        return;
+    }
     promoteToBigRat();
     mpq_add(&s.q, &s.q, &rhs);
 }
@@ -856,6 +937,7 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Zero,     Tag::Zero):
         case tagPair(Tag::BigInt,   Tag::Zero):
         case tagPair(Tag::BigRat,   Tag::Zero):
+        case tagPair(Tag::Float,    Tag::Zero):
             return;
 
         // ---- Zero lhs ----
@@ -867,6 +949,35 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Zero, Tag::Int64Neg): s.u64 = rhs.s.u64; tag = Tag::Int64Neg; return;
         case tagPair(Tag::Zero, Tag::Rat64Pos): s.r64 = rhs.s.r64; tag = Tag::Rat64Pos; return;
         case tagPair(Tag::Zero, Tag::Rat64Neg): s.r64 = rhs.s.r64; tag = Tag::Rat64Neg; return;
+        case tagPair(Tag::Zero, Tag::Float):    s.fp  = rhs.s.fp;  tag = Tag::Float;    return;
+
+        // ---- Float absorbing all types ----
+        case tagPair(Tag::Float, Tag::Float):
+            s.fp += rhs.s.fp;
+            return;
+        case tagPair(Tag::Float, Tag::Int32Pos): s.fp += static_cast<FloatingPoint>(rhs.s.u32); return;
+        case tagPair(Tag::Float, Tag::Int32Neg): s.fp -= static_cast<FloatingPoint>(rhs.s.u32); return;
+        case tagPair(Tag::Float, Tag::Int64Pos): s.fp += static_cast<FloatingPoint>(rhs.s.u64); return;
+        case tagPair(Tag::Float, Tag::Int64Neg): s.fp -= static_cast<FloatingPoint>(rhs.s.u64); return;
+        case tagPair(Tag::Float, Tag::Rat32Pos): s.fp += static_cast<FloatingPoint>(rhs.s.r32.num) / static_cast<FloatingPoint>(rhs.s.r32.den); return;
+        case tagPair(Tag::Float, Tag::Rat32Neg): s.fp -= static_cast<FloatingPoint>(rhs.s.r32.num) / static_cast<FloatingPoint>(rhs.s.r32.den); return;
+        case tagPair(Tag::Float, Tag::Rat64Pos): s.fp += static_cast<FloatingPoint>(rhs.s.r64.num) / static_cast<FloatingPoint>(rhs.s.r64.den); return;
+        case tagPair(Tag::Float, Tag::Rat64Neg): s.fp -= static_cast<FloatingPoint>(rhs.s.r64.num) / static_cast<FloatingPoint>(rhs.s.r64.den); return;
+        case tagPair(Tag::Float, Tag::BigInt):   addBigInt(rhs.s.z); return;
+        case tagPair(Tag::Float, Tag::BigRat):   addBigRat(rhs.s.q); return;
+        case tagPair(Tag::Int32Pos, Tag::Float):
+        case tagPair(Tag::Int32Neg, Tag::Float):
+        case tagPair(Tag::Rat32Pos, Tag::Float):
+        case tagPair(Tag::Rat32Neg, Tag::Float):
+        case tagPair(Tag::Int64Pos, Tag::Float):
+        case tagPair(Tag::Int64Neg, Tag::Float):
+        case tagPair(Tag::Rat64Pos, Tag::Float):
+        case tagPair(Tag::Rat64Neg, Tag::Float):
+        case tagPair(Tag::BigInt,   Tag::Float):
+        case tagPair(Tag::BigRat,   Tag::Float):
+            s.fp = toFloatAndDestroy() + rhs.s.fp;
+            tag = Tag::Float;
+            return;
 
         // ---- Int32 + Int32 ----
         case tagPair(Tag::Int32Pos, Tag::Int32Pos): {
@@ -1063,7 +1174,9 @@ void ExactReal::sub(const ExactReal& rhs) {
         case Tag::Rat64Pos: addRat64<true>(rhs.s.r64.num, rhs.s.r64.den); return;
         case Tag::Rat64Neg: addRat64<false>(rhs.s.r64.num, rhs.s.r64.den); return;
         case Tag::BigInt:
-            if(tag == Tag::Zero || tag == Tag::Int32Pos || tag == Tag::Int32Neg ||
+            if(tag == Tag::Float){
+                s.fp -= static_cast<FloatingPoint>(mpz_get_d(&rhs.s.z));
+            }else if(tag == Tag::Zero || tag == Tag::Int32Pos || tag == Tag::Int32Neg ||
                tag == Tag::Int64Pos || tag == Tag::Int64Neg || tag == Tag::BigInt){
                 promoteToBigInt();
                 mpz_sub(&s.z, &s.z, &rhs.s.z);
@@ -1072,8 +1185,16 @@ void ExactReal::sub(const ExactReal& rhs) {
             }
             return;
         case Tag::BigRat:
-            promoteToBigRat();
-            mpq_sub(&s.q, &s.q, &rhs.s.q);
+            if(tag == Tag::Float){
+                s.fp -= static_cast<FloatingPoint>(mpq_get_d(&rhs.s.q));
+            }else{
+                promoteToBigRat();
+                mpq_sub(&s.q, &s.q, &rhs.s.q);
+            }
+            return;
+        case Tag::Float:
+            s.fp = toFloatAndDestroy() - rhs.s.fp;
+            tag = Tag::Float;
             return;
     }
 }
@@ -1172,6 +1293,9 @@ void ExactReal::mulU64Mag(uint64_t mag) {
         case Tag::BigInt:
         case Tag::BigRat:
             mulU64ToBig(mag, RhsNeg);
+            return;
+        case Tag::Float:
+            s.fp *= RhsNeg ? -static_cast<FloatingPoint>(mag) : static_cast<FloatingPoint>(mag);
             return;
     }
 }
@@ -1320,10 +1444,24 @@ void ExactReal::mulRat64(uint64_t num, uint64_t den) {
         case Tag::BigRat:
             mulRatU64ToBig(num, den, RhsNeg);
             return;
+        case Tag::Float: {
+            const FloatingPoint v = static_cast<FloatingPoint>(num) / static_cast<FloatingPoint>(den);
+            s.fp *= RhsNeg ? -v : v;
+            return;
+        }
     }
 }
 
 void ExactReal::mulBigInt(const __mpz_struct& rhs) {
+    if(tag == Tag::Float){
+        if(mpz_sgn(&rhs) == 0){
+            if(std::isfinite(s.fp)) setZero();
+            else s.fp = std::numeric_limits<FloatingPoint>::quiet_NaN();
+        }else{
+            s.fp *= static_cast<FloatingPoint>(mpz_get_d(&rhs));
+        }
+        return;
+    }
     if(isZero()) return;
     if(mpz_sgn(&rhs) == 0){
         destroyBig();
@@ -1345,6 +1483,15 @@ void ExactReal::mulBigInt(const __mpz_struct& rhs) {
 }
 
 void ExactReal::mulBigRat(const __mpq_struct& rhs) {
+    if(tag == Tag::Float){
+        if(mpq_sgn(&rhs) == 0){
+            if(std::isfinite(s.fp)) setZero();
+            else s.fp = std::numeric_limits<FloatingPoint>::quiet_NaN();
+        }else{
+            s.fp *= static_cast<FloatingPoint>(mpq_get_d(&rhs));
+        }
+        return;
+    }
     if(isZero()) return;
     if(mpq_sgn(&rhs) == 0){
         destroyBig();
@@ -1368,6 +1515,42 @@ void ExactReal::mul(const ExactReal& rhs) {
         case tagPair(Tag::Zero, Tag::Zero):
         case tagPair(Tag::Zero, Tag::BigInt):
         case tagPair(Tag::Zero, Tag::BigRat):
+            return;
+        case tagPair(Tag::Zero, Tag::Float):
+            if(!std::isfinite(rhs.s.fp)){
+                s.fp = std::numeric_limits<FloatingPoint>::quiet_NaN();
+                tag = Tag::Float;
+            }
+            return;
+        case tagPair(Tag::Float, Tag::Zero):
+            if(std::isfinite(s.fp)) setZero();
+            else s.fp = std::numeric_limits<FloatingPoint>::quiet_NaN();
+            return;
+        case tagPair(Tag::Float, Tag::Float):
+            s.fp *= rhs.s.fp;
+            return;
+        case tagPair(Tag::Float, Tag::Int32Pos): s.fp *= static_cast<FloatingPoint>(rhs.s.u32); return;
+        case tagPair(Tag::Float, Tag::Int32Neg): s.fp *= -static_cast<FloatingPoint>(rhs.s.u32); return;
+        case tagPair(Tag::Float, Tag::Int64Pos): s.fp *= static_cast<FloatingPoint>(rhs.s.u64); return;
+        case tagPair(Tag::Float, Tag::Int64Neg): s.fp *= -static_cast<FloatingPoint>(rhs.s.u64); return;
+        case tagPair(Tag::Float, Tag::Rat32Pos): s.fp *= static_cast<FloatingPoint>(rhs.s.r32.num) / static_cast<FloatingPoint>(rhs.s.r32.den); return;
+        case tagPair(Tag::Float, Tag::Rat32Neg): s.fp *= -static_cast<FloatingPoint>(rhs.s.r32.num) / static_cast<FloatingPoint>(rhs.s.r32.den); return;
+        case tagPair(Tag::Float, Tag::Rat64Pos): s.fp *= static_cast<FloatingPoint>(rhs.s.r64.num) / static_cast<FloatingPoint>(rhs.s.r64.den); return;
+        case tagPair(Tag::Float, Tag::Rat64Neg): s.fp *= -static_cast<FloatingPoint>(rhs.s.r64.num) / static_cast<FloatingPoint>(rhs.s.r64.den); return;
+        case tagPair(Tag::Float, Tag::BigInt):   mulBigInt(rhs.s.z); return;
+        case tagPair(Tag::Float, Tag::BigRat):   mulBigRat(rhs.s.q); return;
+        case tagPair(Tag::Int32Pos, Tag::Float):
+        case tagPair(Tag::Int32Neg, Tag::Float):
+        case tagPair(Tag::Rat32Pos, Tag::Float):
+        case tagPair(Tag::Rat32Neg, Tag::Float):
+        case tagPair(Tag::Int64Pos, Tag::Float):
+        case tagPair(Tag::Int64Neg, Tag::Float):
+        case tagPair(Tag::Rat64Pos, Tag::Float):
+        case tagPair(Tag::Rat64Neg, Tag::Float):
+        case tagPair(Tag::BigInt,   Tag::Float):
+        case tagPair(Tag::BigRat,   Tag::Float):
+            s.fp = toFloatAndDestroy() * rhs.s.fp;
+            tag = Tag::Float;
             return;
         case tagPair(Tag::Int32Pos, Tag::Zero):
         case tagPair(Tag::Int32Neg, Tag::Zero):
@@ -1442,14 +1625,31 @@ void ExactReal::mul(const ExactReal& rhs) {
         case Tag::Rat64Neg: mulRat64<true>(rhs.s.r64.num, rhs.s.r64.den); break;
         case Tag::BigInt:   mulBigInt(rhs.s.z); break;
         case Tag::BigRat:   mulBigRat(rhs.s.q); break;
+        case Tag::Float:
+            if(tag == Tag::Zero){
+                if(!std::isfinite(rhs.s.fp)){
+                    s.fp = std::numeric_limits<FloatingPoint>::quiet_NaN();
+                    tag = Tag::Float;
+                }
+            }else{
+                s.fp = toFloatAndDestroy() * rhs.s.fp;
+                tag = Tag::Float;
+            }
+            break;
     }
 }
 
 void ExactReal::div(const ExactReal& rhs) {
+    if(tag == Tag::Float || rhs.tag == Tag::Float){
+        s.fp = toFloatAndDestroy() / rhs.toFloat();
+        tag = Tag::Float;
+        return;
+    }
     ASSERT(!rhs.isZero());
     if(isZero()) return;
     switch(rhs.tag){
         case Tag::Zero:
+        case Tag::Float:
             ASSERT(false);
             break;
         case Tag::Int32Pos:
@@ -1698,7 +1898,7 @@ KICAS_FORCEINLINE void ExactReal::mulInt32RatNode(const Node::Metadata& node) {
 
 void ExactReal::addNodeSlow(const Node::Metadata& node) {
     using namespace Node;
-    ASSERT(static_cast<uint32_t>(node.type) - static_cast<uint32_t>(TypeZero) <= 6U);
+    ASSERT(static_cast<uint32_t>(node.type) - static_cast<uint32_t>(TypeZero) <= 7U);
 
     switch(nodePair(tag, node.type)){
         case nodePair(Tag::Int32Pos, TypeZero):
@@ -1712,6 +1912,7 @@ void ExactReal::addNodeSlow(const Node::Metadata& node) {
         case nodePair(Tag::Zero,     TypeZero):
         case nodePair(Tag::BigInt,   TypeZero):
         case nodePair(Tag::BigRat,   TypeZero):
+        case nodePair(Tag::Float,    TypeZero):
             return;
 
         // ---- Zero + Node (direct store, zero arithmetic!) ----
@@ -1731,6 +1932,27 @@ void ExactReal::addNodeSlow(const Node::Metadata& node) {
             setRatU64Unreduced<true>(p.num, p.den);
             return;
         }
+        // ---- Float absorbing Node (noinline so exact paths touch zero XMM regs) ----
+        case nodePair(Tag::Zero,     TypeFloat):
+        case nodePair(Tag::Int32Pos, TypeFloat):
+        case nodePair(Tag::Int32Neg, TypeFloat):
+        case nodePair(Tag::Rat32Pos, TypeFloat):
+        case nodePair(Tag::Rat32Neg, TypeFloat):
+        case nodePair(Tag::Int64Pos, TypeFloat):
+        case nodePair(Tag::Int64Neg, TypeFloat):
+        case nodePair(Tag::Rat64Pos, TypeFloat):
+        case nodePair(Tag::Rat64Neg, TypeFloat):
+        case nodePair(Tag::BigInt,   TypeFloat):
+        case nodePair(Tag::BigRat,   TypeFloat):
+        case nodePair(Tag::Float,    TypeFloat):
+        case nodePair(Tag::Float,    TypeIntNativePos):
+        case nodePair(Tag::Float,    TypeIntNativeNeg):
+        case nodePair(Tag::Float,    TypeRatNativePos):
+        case nodePair(Tag::Float,    TypeRatNativeNeg):
+        case nodePair(Tag::Float,    TypeIntBig):
+        case nodePair(Tag::Float,    TypeRatBig):
+            addFloatNode(node);
+            return;
 
         // ---- Int64 + IntNative (static sign) ----
         case nodePair(Tag::Int64Pos, TypeIntNativePos): {
@@ -1885,7 +2107,7 @@ void ExactReal::addNodeSlow(const Node::Metadata& node) {
 
 void ExactReal::mulNodeSlow(const Node::Metadata& node) {
     using namespace Node;
-    ASSERT(static_cast<uint32_t>(node.type) - static_cast<uint32_t>(TypeZero) <= 6U);
+    ASSERT(static_cast<uint32_t>(node.type) - static_cast<uint32_t>(TypeZero) <= 7U);
 
     switch(nodePair(tag, node.type)){
         case nodePair(Tag::Zero, TypeZero):
@@ -1895,6 +2117,28 @@ void ExactReal::mulNodeSlow(const Node::Metadata& node) {
         case nodePair(Tag::Zero, TypeRatNativePos):
         case nodePair(Tag::Zero, TypeRatNativeNeg):
         case nodePair(Tag::Zero, TypeRatBig):
+            return;
+        // ---- Float absorbing Node (noinline so exact paths touch zero XMM regs) ----
+        case nodePair(Tag::Zero,     TypeFloat):
+        case nodePair(Tag::Int32Pos, TypeFloat):
+        case nodePair(Tag::Int32Neg, TypeFloat):
+        case nodePair(Tag::Rat32Pos, TypeFloat):
+        case nodePair(Tag::Rat32Neg, TypeFloat):
+        case nodePair(Tag::Int64Pos, TypeFloat):
+        case nodePair(Tag::Int64Neg, TypeFloat):
+        case nodePair(Tag::Rat64Pos, TypeFloat):
+        case nodePair(Tag::Rat64Neg, TypeFloat):
+        case nodePair(Tag::BigInt,   TypeFloat):
+        case nodePair(Tag::BigRat,   TypeFloat):
+        case nodePair(Tag::Float,    TypeZero):
+        case nodePair(Tag::Float,    TypeFloat):
+        case nodePair(Tag::Float,    TypeIntNativePos):
+        case nodePair(Tag::Float,    TypeIntNativeNeg):
+        case nodePair(Tag::Float,    TypeRatNativePos):
+        case nodePair(Tag::Float,    TypeRatNativeNeg):
+        case nodePair(Tag::Float,    TypeIntBig):
+        case nodePair(Tag::Float,    TypeRatBig):
+            mulFloatNode(node);
             return;
 
         case nodePair(Tag::Int32Pos, TypeZero):
@@ -1998,6 +2242,73 @@ void ExactReal::mulNodeSlow(const Node::Metadata& node) {
     }
 }
 
+KICAS_NOINLINE void ExactReal::addFloatNode(const Node::Metadata& node) {
+    using namespace Node;
+    if(node.type == TypeFloat){
+        const FloatingPoint d = FloatNode::downcast(node).payload;
+        if(tag == Tag::Float) s.fp += d;
+        else if(tag == Tag::Zero){ s.fp = d; tag = Tag::Float; }
+        else { s.fp = toFloatAndDestroy() + d; tag = Tag::Float; }
+        return;
+    }
+    ASSERT(tag == Tag::Float);
+    switch(node.type){
+        case TypeIntNativePos: s.fp += static_cast<FloatingPoint>(NativeIntegerNode::downcast(node).payload); break;
+        case TypeIntNativeNeg: s.fp -= static_cast<FloatingPoint>(NativeIntegerNode::downcast(node).payload); break;
+        case TypeRatNativePos: {
+            const NativeRational p = NativeRationalNode::downcast(node).payload;
+            s.fp += static_cast<FloatingPoint>(p.num) / static_cast<FloatingPoint>(p.den);
+            break;
+        }
+        case TypeRatNativeNeg: {
+            const NativeRational p = NativeRationalNode::downcast(node).payload;
+            s.fp -= static_cast<FloatingPoint>(p.num) / static_cast<FloatingPoint>(p.den);
+            break;
+        }
+        case TypeIntBig: addBigInt(BigIntegerNode::downcast(node).payload); break;
+        case TypeRatBig: addBigRat(BigRationalNode::downcast(node).payload); break;
+        default: ASSERT(false); break;
+    }
+}
+
+KICAS_NOINLINE void ExactReal::mulFloatNode(const Node::Metadata& node) {
+    using namespace Node;
+    if(node.type == TypeFloat){
+        const FloatingPoint d = FloatNode::downcast(node).payload;
+        if(tag == Tag::Float){
+            s.fp *= d;
+        }else if(tag == Tag::Zero){
+            if(!std::isfinite(d)){ s.fp = std::numeric_limits<FloatingPoint>::quiet_NaN(); tag = Tag::Float; }
+        }else{
+            s.fp = toFloatAndDestroy() * d;
+            tag = Tag::Float;
+        }
+        return;
+    }
+    ASSERT(tag == Tag::Float);
+    switch(node.type){
+        case TypeZero:
+            if(std::isfinite(s.fp)) setZero();
+            else s.fp = std::numeric_limits<FloatingPoint>::quiet_NaN();
+            break;
+        case TypeIntNativePos: s.fp *= static_cast<FloatingPoint>(NativeIntegerNode::downcast(node).payload); break;
+        case TypeIntNativeNeg: s.fp *= -static_cast<FloatingPoint>(NativeIntegerNode::downcast(node).payload); break;
+        case TypeRatNativePos: {
+            const NativeRational p = NativeRationalNode::downcast(node).payload;
+            s.fp *= static_cast<FloatingPoint>(p.num) / static_cast<FloatingPoint>(p.den);
+            break;
+        }
+        case TypeRatNativeNeg: {
+            const NativeRational p = NativeRationalNode::downcast(node).payload;
+            s.fp *= -static_cast<FloatingPoint>(p.num) / static_cast<FloatingPoint>(p.den);
+            break;
+        }
+        case TypeIntBig: mulBigInt(BigIntegerNode::downcast(node).payload); break;
+        case TypeRatBig: mulBigRat(BigRationalNode::downcast(node).payload); break;
+        default: ASSERT(false); break;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Canonicalisation into NodePool
 // ---------------------------------------------------------------------------
@@ -2034,6 +2345,8 @@ const Node::Metadata& ExactReal::memoise(Node::NodePool& pool) {
             setZero();
             return Rational::memoiseRatWithOwnership(owned, pool);
         }
+        case Tag::Float:
+            return Float::memoiseFloat(s.fp, pool);
     }
 
     ASSERT(false);
