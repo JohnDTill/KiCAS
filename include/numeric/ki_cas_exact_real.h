@@ -109,6 +109,7 @@ private:
 
     void setRatU64Unreduced(uint64_t num, uint64_t den, bool negative) NOEXCEPT_IN_RELEASE;
     void setRatU64(uint64_t num, uint64_t den, bool negative) NOEXCEPT_IN_RELEASE;
+    void setRatU128(uint64_t hi, uint64_t lo, uint64_t den, bool negative);
     void setU128(uint64_t hi, uint64_t lo, bool negative);
     void promoteToBigInt();
     void promoteToBigRat();
