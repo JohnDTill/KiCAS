@@ -7,6 +7,7 @@
 #include "ki_cas_node_symbol.h"
 #include "ki_cas_printer.h"
 #include "ki_cas_scalar_algebra.h"
+#include "ki_cas_static_compound_nodes.h"
 #include "ki_cas_trigonometry.h"
 
 #include <initializer_list>
@@ -412,6 +413,16 @@ TEST_CASE("Trigonometry - Inverse Functions and Printing") {
         REQUIRE(scalarArccos(scalarNeg(half_sqrt2, stack, pool), stack, pool) == scalarMul(PI, scalarDiv(_3, _4, stack, pool), stack, pool));
         REQUIRE(scalarArccos(scalarNeg(half_sqrt3, stack, pool), stack, pool) == scalarMul(PI, scalarDiv(_5, _6, stack, pool), stack, pool));
 
+        // Exact arccos inversion for π/5, 2π/5, π/12, 5π/12 (and their negations)
+        REQUIRE(scalarArccos(COS_PI_OVER_5, stack, pool) == PI_OVER_5);
+        REQUIRE(scalarArccos(COS_TWO_PI_OVER_5, stack, pool) == TWO_PI_OVER_5);
+        REQUIRE(scalarArccos(COS_PI_OVER_12, stack, pool) == PI_OVER_12);
+        REQUIRE(scalarArccos(COS_FIVE_PI_OVER_12, stack, pool) == FIVE_PI_OVER_12);
+        REQUIRE(scalarArccos(NEG_COS_PI_OVER_5, stack, pool) == scalarSub(PI, PI_OVER_5, stack, pool));
+        REQUIRE(scalarArccos(NEG_COS_TWO_PI_OVER_5, stack, pool) == scalarSub(PI, TWO_PI_OVER_5, stack, pool));
+        REQUIRE(scalarArccos(NEG_COS_PI_OVER_12, stack, pool) == scalarSub(PI, PI_OVER_12, stack, pool));
+        REQUIRE(scalarArccos(NEG_COS_FIVE_PI_OVER_12, stack, pool) == scalarSub(PI, FIVE_PI_OVER_12, stack, pool));
+
         // Printer smoke tests
         std::string out;
         appendStringTypeset(out, scalarCos(x, stack, pool));
@@ -422,6 +433,56 @@ TEST_CASE("Trigonometry - Inverse Functions and Printing") {
         out.clear();
         appendStringTypeset(out, scalarArctan(x, stack, pool));
         REQUIRE(out == "arctan(x)");
+    }
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+}
+
+TEST_CASE("Trigonometry - Pre-Memoised Static Compound Nodes") {
+    {
+        NodePool pool;
+        NodeStack stack;
+        const uint32_t initial_nodes = pool.num_nodes;
+
+        const Metadata& _1 = Integer::getStaticMemoisedPositive(1);
+        const Metadata& _2 = Integer::getStaticMemoisedPositive(2);
+        const Metadata& _3 = Integer::getStaticMemoisedPositive(3);
+        const Metadata& _4 = Integer::getStaticMemoisedPositive(4);
+        const Metadata& _5 = Integer::getStaticMemoisedPositive(5);
+        const Metadata& _6 = Integer::getStaticMemoisedPositive(6);
+        const Metadata& _12 = Integer::getStaticMemoisedPositive(12);
+
+        // Dynamic construction must hit the pre-built static NodeSet tables with zero new nodes
+        REQUIRE(&scalarDiv(PI, _2, stack, pool) == &PI_OVER_2.metadata);
+        REQUIRE(&scalarNeg(PI_OVER_2, stack, pool) == &NEG_PI_OVER_2.metadata);
+        REQUIRE(&scalarDiv(PI, _3, stack, pool) == &PI_OVER_3.metadata);
+        REQUIRE(&scalarDiv(PI, _4, stack, pool) == &PI_OVER_4.metadata);
+        REQUIRE(&scalarDiv(PI, _5, stack, pool) == &PI_OVER_5.metadata);
+        REQUIRE(&scalarDiv(PI, _6, stack, pool) == &PI_OVER_6.metadata);
+        REQUIRE(&scalarDiv(PI, _12, stack, pool) == &PI_OVER_12.metadata);
+
+        REQUIRE(&scalarSqrt(Rational::getStaticMemoisedPositive(1, 2), stack, pool) == &SQRT_1_2.metadata);
+        REQUIRE(&scalarSqrt(Rational::getStaticMemoisedPositive(3, 4), stack, pool) == &SQRT_3_4.metadata);
+        REQUIRE(&scalarSqrt(_3, stack, pool) == &SQRT_3.metadata);
+        REQUIRE(&scalarSqrt(Rational::getStaticMemoisedPositive(1, 3), stack, pool) == &SQRT_1_3.metadata);
+
+        REQUIRE(&scalarCos(PI_OVER_4, stack, pool) == &SQRT_1_2.metadata);
+        REQUIRE(&scalarCos(PI_OVER_5, stack, pool) == &COS_PI_OVER_5.metadata);
+        REQUIRE(&scalarCos(TWO_PI_OVER_5, stack, pool) == &COS_TWO_PI_OVER_5.metadata);
+        REQUIRE(&scalarCos(PI_OVER_6, stack, pool) == &SQRT_3_4.metadata);
+        REQUIRE(&scalarCos(PI_OVER_12, stack, pool) == &COS_PI_OVER_12.metadata);
+        REQUIRE(&scalarCos(FIVE_PI_OVER_12, stack, pool) == &COS_FIVE_PI_OVER_12.metadata);
+
+        // Exact dynamic sums match the pre-memoised cosine nodes
+        REQUIRE(&scalarAdd(Rational::getStaticMemoisedPositive(1, 4), SQRT_5_16, stack, pool) == &COS_PI_OVER_5.metadata);
+        REQUIRE(&scalarSub(SQRT_3_8, SQRT_1_8, stack, pool) == &COS_FIVE_PI_OVER_12.metadata);
+        REQUIRE(&scalarNeg(COS_PI_OVER_12, stack, pool) == &NEG_COS_PI_OVER_12.metadata);
+        REQUIRE(&scalarArccos(COS_PI_OVER_12, stack, pool) == &PI_OVER_12.metadata);
+        REQUIRE(&scalarArctan(SQRT_3, stack, pool) == &PI_OVER_3.metadata);
+        REQUIRE(&scalarArctan(SQRT_1_3, stack, pool) == &PI_OVER_6.metadata);
+        REQUIRE(&scalarArctan(_1, stack, pool) == &PI_OVER_4.metadata);
+
+        // Zero dynamic nodes should have been allocated in the pool!
+        REQUIRE(pool.num_nodes == initial_nodes);
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }

@@ -8,6 +8,7 @@
 #include "ki_cas_node_rationals.h"
 #include "ki_cas_node_unary.h"
 #include "ki_cas_scalar_algebra.h"
+#include "ki_cas_static_compound_nodes.h"
 
 #include <algorithm>
 #include <array>
@@ -219,15 +220,6 @@ const Metadata& getCanonicalPhase(const Metadata& phase, bool& shift_by_half_per
     }
 }
 
-/// Construct `sqrt(num / den)` as a canonical `TypeScalarPower(num/den, 1/2)`.
-const Metadata& positiveRationalSqrt(uint64_t num, uint64_t den, NodePool& pool) {
-    const Metadata& base = (den == 1)
-        ? Integer::memoiseIntPositive(num, pool).metadata
-        : Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(num, den), pool);
-    return Binary::memoiseBinary<TypeScalarPower>(
-        base, Rational::getStaticMemoisedPositive(1, 2), pool);
-}
-
 /// Evaluate `cos(canonical_phase * π)` with optional sign flip (`shift_by_half_period`),
 /// where `canonical_phase` is already reduced to `[0, 1)`.
 const Metadata& exactCosine(
@@ -252,8 +244,7 @@ const Metadata& exactCosine(
             arg = &scalarMul(ref_phase, PI, stack, pool);
         }
 
-        // Exact unnested closed forms for rational multiples of π in [0, π/2].
-        const Metadata* ans = nullptr;
+        // Exact unnested closed forms for rational multiples of π in [0, π/2] (all statically memoised).
         switch(r.den){
             case 2:
                 ASSERT(r.num == 1);
@@ -265,50 +256,25 @@ const Metadata& exactCosine(
                     : Rational::getStaticMemoisedPositive(1, 2);
             case 4:
                 ASSERT(r.num == 1);
-                ans = &positiveRationalSqrt(1, 2, pool);
-                break;
+                return flip_sign ? NEG_SQRT_1_2.metadata : SQRT_1_2.metadata;
             case 5:
-                if(r.num == 1){
-                    // cos(π/5) = (1 + √5) / 4 = 1/4 + √(5/16)
-                    ans = &scalarAdd(
-                        Rational::getStaticMemoisedPositive(1, 4),
-                        positiveRationalSqrt(5, 16, pool),
-                        stack, pool);
-                }else{
-                    ASSERT(r.num == 2);
-                    // cos(2π/5) = (√5 - 1) / 4 = √(5/16) - 1/4
-                    ans = &scalarSub(
-                        positiveRationalSqrt(5, 16, pool),
-                        Rational::getStaticMemoisedPositive(1, 4),
-                        stack, pool);
-                }
-                break;
+                if(r.num == 1)
+                    return flip_sign ? NEG_COS_PI_OVER_5.metadata : COS_PI_OVER_5.metadata;
+                ASSERT(r.num == 2);
+                return flip_sign ? NEG_COS_TWO_PI_OVER_5.metadata : COS_TWO_PI_OVER_5.metadata;
             case 6:
                 ASSERT(r.num == 1);
-                ans = &positiveRationalSqrt(3, 4, pool);
-                break;
+                return flip_sign ? NEG_SQRT_3_4.metadata : SQRT_3_4.metadata;
             case 12:
-                if(r.num == 1){
-                    // cos(π/12) = (√6 + √2) / 4 = √(3/8) + √(1/8)
-                    ans = &scalarAdd(
-                        positiveRationalSqrt(3, 8, pool),
-                        positiveRationalSqrt(1, 8, pool),
-                        stack, pool);
-                }else{
-                    ASSERT(r.num == 5);
-                    // cos(5π/12) = (√6 - √2) / 4 = √(3/8) - √(1/8)
-                    ans = &scalarSub(
-                        positiveRationalSqrt(3, 8, pool),
-                        positiveRationalSqrt(1, 8, pool),
-                        stack, pool);
-                }
-                break;
-            default:
-                ans = &Unary::memoiseUnary<TypeCos>(*arg, pool).metadata;
-                break;
+                if(r.num == 1)
+                    return flip_sign ? NEG_COS_PI_OVER_12.metadata : COS_PI_OVER_12.metadata;
+                ASSERT(r.num == 5);
+                return flip_sign ? NEG_COS_FIVE_PI_OVER_12.metadata : COS_FIVE_PI_OVER_12.metadata;
+            default: {
+                const Metadata& ans = Unary::memoiseUnary<TypeCos>(*arg, pool);
+                return flip_sign ? scalarNeg(ans, stack, pool) : ans;
+            }
         }
-
-        return flip_sign ? scalarNeg(*ans, stack, pool) : *ans;
     }
 
     if(canonical_phase.type == TypeRatBig){
@@ -339,20 +305,12 @@ const Metadata& exactCosine(
 
 /// Return true if `node` is `π/2`.
 bool isPiOverTwo(const Metadata& node) noexcept {
-    if(node.type != TypeScalarMul) return false;
-    const NaryNode& mul = NaryNode::downcast(node);
-    return mul.nargs == 2
-        && mul.args[1] == &PI
-        && mul.args[0] == &Rational::getStaticMemoisedPositive(1, 2);
+    return &node == &PI_OVER_2.metadata;
 }
 
 /// Return true if `node` is `-π/2`.
 bool isNegPiOverTwo(const Metadata& node) noexcept {
-    if(node.type != TypeScalarMul) return false;
-    const NaryNode& mul = NaryNode::downcast(node);
-    return mul.nargs == 2
-        && mul.args[1] == &PI
-        && mul.args[0] == &Rational::getStaticMemoisedNegative(1, 2);
+    return &node == &NEG_PI_OVER_2.metadata;
 }
 
 /// If `in` is `ARCCOS(u) + π/2`, return `&u`; else `nullptr`.
@@ -365,15 +323,6 @@ const Metadata* matchInversePlusPiOverTwo(const Metadata& in, Type inv_type) noe
     if(isPiOverTwo(*add.args[1]) && add.args[0]->type == inv_type)
         return &UnaryNode::getChild(*add.args[0]);
     return nullptr;
-}
-
-const Metadata& rationalPi(uint64_t num, uint64_t den, NodePool& pool) {
-    const Metadata* pair[2] = {&Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(num, den), pool), &PI};
-    return Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(pair, 2), pool);
-}
-
-const Metadata& piOverTwo(NodePool& pool) {
-    return rationalPi(1, 2, pool);
 }
 
 /// Evaluate `cos(in)` where `in` contains a `PI` term with exact numeric coefficient `phase`.
@@ -495,7 +444,7 @@ const Metadata& scalarCos(const Metadata& arg, NodeStack& stack, NodePool& pool)
 
 const Metadata& scalarSin(const Metadata& arg, NodeStack& stack, NodePool& pool) {
     // sin(x) = -cos(x + π/2), keeping phase in canonical [0, π) without an extra shift pass.
-    return scalarNeg(scalarCos(scalarAdd(arg, piOverTwo(pool), stack, pool), stack, pool), stack, pool);
+    return scalarNeg(scalarCos(scalarAdd(arg, PI_OVER_2, stack, pool), stack, pool), stack, pool);
 }
 
 const Metadata& scalarTan(const Metadata& arg, NodeStack& stack, NodePool& pool) {
@@ -517,44 +466,30 @@ const Metadata& scalarCot(const Metadata& arg, NodeStack& stack, NodePool& pool)
 const Metadata& scalarArccos(const Metadata& arg, NodeStack& stack, NodePool& pool) {
     if(arg.type == TypeFloat)
         return Float::memoiseFloat(std::acos(FloatNode::downcast(arg).payload), pool);
+
+    if(arg.type == TypeCos) return UnaryNode::getChild(arg);
+    if(&arg == &Integer::getStaticMemoisedPositive(0).metadata) return PI_OVER_2;
+    if(&arg == &Integer::getStaticMemoisedPositive(1).metadata) return Integer::getStaticMemoisedPositive(0);
+    if(&arg == &Rational::getStaticMemoisedPositive(1, 2)) return PI_OVER_3;
+    if(&arg == &SQRT_1_2.metadata) return PI_OVER_4;
+    if(&arg == &SQRT_3_4.metadata) return PI_OVER_6;
+    if(&arg == &COS_PI_OVER_5.metadata) return PI_OVER_5;
+    if(&arg == &COS_TWO_PI_OVER_5.metadata) return TWO_PI_OVER_5;
+    if(&arg == &COS_PI_OVER_12.metadata) return PI_OVER_12;
+    if(&arg == &COS_FIVE_PI_OVER_12.metadata) return FIVE_PI_OVER_12;
+    if(&arg == &NEG_COS_PI_OVER_5.metadata) return scalarSub(PI, PI_OVER_5, stack, pool);
+    if(&arg == &NEG_COS_TWO_PI_OVER_5.metadata) return scalarSub(PI, TWO_PI_OVER_5, stack, pool);
+    if(&arg == &NEG_COS_PI_OVER_12.metadata) return scalarSub(PI, PI_OVER_12, stack, pool);
+    if(&arg == &NEG_COS_FIVE_PI_OVER_12.metadata) return scalarSub(PI, FIVE_PI_OVER_12, stack, pool);
+
     if(shouldNegateTrigArg(arg))
         return scalarSub(PI, scalarArccos(scalarNeg(arg, stack, pool), stack, pool), stack, pool);
-
-    switch(arg.type){
-        case TypeCos:
-            return UnaryNode::getChild(arg);
-        case TypeZero:
-            return piOverTwo(pool);
-        case TypeIntNativePos:
-            if(NativeIntegerNode::downcast(arg).payload == 1)
-                return Integer::getStaticMemoisedPositive(0);
-            break;
-        case TypeRatNativePos: {
-            const NativeRational r = NativeRationalNode::downcast(arg).payload;
-            if(r.num == 1 && r.den == 2)
-                return rationalPi(1, 3, pool);
-            break;
-        }
-        case TypeScalarPower: {
-            const BinaryNode& bp = BinaryNode::downcast(arg);
-            if(bp.rhs == &Rational::getStaticMemoisedPositive(1, 2) && bp.lhs->type == TypeRatNativePos){
-                const NativeRational r = NativeRationalNode::downcast(*bp.lhs).payload;
-                if(r.num == 1 && r.den == 2)
-                    return rationalPi(1, 4, pool);
-                if(r.num == 3 && r.den == 4)
-                    return rationalPi(1, 6, pool);
-            }
-            break;
-        }
-        default:
-            break;
-    }
 
     return Unary::memoiseUnary<TypeArccos>(arg, pool);
 }
 
 const Metadata& scalarArcsin(const Metadata& arg, NodeStack& stack, NodePool& pool) {
-    return scalarSub(piOverTwo(pool), scalarArccos(arg, stack, pool), stack, pool);
+    return scalarSub(PI_OVER_2, scalarArccos(arg, stack, pool), stack, pool);
 }
 
 const Metadata& scalarArctan(const Metadata& arg, NodeStack& stack, NodePool& pool) {
@@ -563,50 +498,31 @@ const Metadata& scalarArctan(const Metadata& arg, NodeStack& stack, NodePool& po
     if(shouldNegateTrigArg(arg))
         return scalarNeg(scalarArctan(scalarNeg(arg, stack, pool), stack, pool), stack, pool);
 
-    switch(arg.type){
-        case TypeZero:
-            return Integer::getStaticMemoisedPositive(0);
-        case TypeIntNativePos:
-            if(NativeIntegerNode::downcast(arg).payload == 1)
-                return rationalPi(1, 4, pool);
-            break;
-        case TypeScalarPower: {
-            const BinaryNode& bp = BinaryNode::downcast(arg);
-            if(bp.rhs == &Rational::getStaticMemoisedPositive(1, 2)){
-                if(bp.lhs->type == TypeIntNativePos && NativeIntegerNode::downcast(*bp.lhs).payload == 3)
-                    return rationalPi(1, 3, pool);
-                if(bp.lhs->type == TypeRatNativePos){
-                    const NativeRational r = NativeRationalNode::downcast(*bp.lhs).payload;
-                    if(r.num == 1 && r.den == 3)
-                        return rationalPi(1, 6, pool);
-                }
-            }
-            break;
+    if(&arg == &Integer::getStaticMemoisedPositive(0).metadata) return Integer::getStaticMemoisedPositive(0);
+    if(&arg == &Integer::getStaticMemoisedPositive(1).metadata) return PI_OVER_4;
+    if(&arg == &SQRT_3.metadata) return PI_OVER_3;
+    if(&arg == &SQRT_1_3.metadata) return PI_OVER_6;
+
+    if(arg.type == TypeScalarFrac){
+        const BinaryNode& f = BinaryNode::downcast(arg);
+        if(f.lhs->type == TypeCos && f.rhs->type == TypeCos){
+            const Metadata& a = UnaryNode::getChild(*f.lhs);
+            const Metadata& b = UnaryNode::getChild(*f.rhs);
+            const Metadata& diff = scalarSub(a, b, stack, pool);
+            // cos(b + π/2) / cos(b) = -tan(b) ⇒ arctan(...) = -b
+            if(isPiOverTwo(diff))
+                return scalarNeg(b, stack, pool);
+            // cos(a) / cos(a + π/2) = -cot(a) = tan(a - π/2) ⇒ arctan(...) = a - π/2
+            if(isNegPiOverTwo(diff))
+                return scalarSub(a, PI_OVER_2, stack, pool);
         }
-        case TypeScalarFrac: {
-            const BinaryNode& f = BinaryNode::downcast(arg);
-            if(f.lhs->type == TypeCos && f.rhs->type == TypeCos){
-                const Metadata& a = UnaryNode::getChild(*f.lhs);
-                const Metadata& b = UnaryNode::getChild(*f.rhs);
-                const Metadata& diff = scalarSub(a, b, stack, pool);
-                // cos(b + π/2) / cos(b) = -tan(b) ⇒ arctan(...) = -b
-                if(isPiOverTwo(diff))
-                    return scalarNeg(b, stack, pool);
-                // cos(a) / cos(a + π/2) = -cot(a) = tan(a - π/2) ⇒ arctan(...) = a - π/2
-                if(isNegPiOverTwo(diff))
-                    return scalarSub(a, piOverTwo(pool), stack, pool);
-            }
-            break;
-        }
-        default:
-            break;
     }
 
     return Unary::memoiseUnary<TypeArctan>(arg, pool);
 }
 
 const Metadata& scalarArccot(const Metadata& arg, NodeStack& stack, NodePool& pool) {
-    return scalarSub(piOverTwo(pool), scalarArctan(arg, stack, pool), stack, pool);
+    return scalarSub(PI_OVER_2, scalarArctan(arg, stack, pool), stack, pool);
 }
 
 const Metadata& scalarArcsec(const Metadata& arg, NodeStack& stack, NodePool& pool) {

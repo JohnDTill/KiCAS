@@ -6,6 +6,7 @@
 #include "ki_cas_node_rationals.h"
 #include "ki_cas_node_symbol.h"
 #include "ki_cas_scalar_algebra.h"
+#include "ki_cas_static_compound_nodes.h"
 #include "ki_cas_trigonometry.h"
 
 using namespace KiCAS2;
@@ -71,6 +72,16 @@ TEST_CASE("Trigonometry benchmarks", "[!benchmark][Trigonometry]") {
     const Metadata& angle = scalarMul(PI, Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(7, 3), pool), stack, pool);
     BENCHMARK("cos(7π/3) exact angle ⇒ 1/2") {
         const Metadata& res = scalarCos(angle, stack, pool);
+        return &res;
+    };
+
+    BENCHMARK("cos(π/12) exact angle ⇒ √(3/8) + √(1/8)") {
+        const Metadata& res = scalarCos(PI_OVER_12, stack, pool);
+        return &res;
+    };
+
+    BENCHMARK("arccos(cos(π/12)) exact inverse ⇒ π/12") {
+        const Metadata& res = scalarArccos(COS_PI_OVER_12, stack, pool);
         return &res;
     };
 

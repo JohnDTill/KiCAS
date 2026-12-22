@@ -2,6 +2,7 @@
 
 #include "ki_cas_node_nary.h"
 #include "ki_cas_node_pool.h"
+#include "ki_cas_static_compound_nodes.h"
 #include "ki_cas_node_stack.h"
 
 #include "ki_cas_node_integers.h"
@@ -219,6 +220,50 @@ TEST_CASE( "N-ary - memoise - unordered" ) {
     // Node from different pool
     REQUIRE_THROWS(Nary::memoiseNaryNodeFromSamePoolNoCopyUnordered<TypeScalarMul>(node, pool2));
     #endif
+}
+
+TEST_CASE( "N-ary - static pre-memoised unordered nodes" ) {
+    NodePool pool;
+    const uint32_t initial_nodes = pool.num_nodes;
+
+    auto verifyAll = [&]() {
+        for(const StaticNaryNode<2>* node : kStaticNaryUnorderedNodes){
+            const Metadata* forward[2] = {node->args[0], node->args[1]};
+            const Metadata* reversed[2] = {node->args[1], node->args[0]};
+            const NaryNode* found_fwd = nullptr;
+            const NaryNode* found_rev = nullptr;
+            switch(node->metadata.type){
+                case TypeScalarMul:
+                    found_fwd = &Nary::memoiseNaryUnordered<TypeScalarMul>(forward, pool);
+                    found_rev = &Nary::memoiseNaryUnordered<TypeScalarMul>(reversed, pool);
+                    break;
+                case TypeScalarAdd:
+                    found_fwd = &Nary::memoiseNaryUnordered<TypeScalarAdd>(forward, pool);
+                    found_rev = &Nary::memoiseNaryUnordered<TypeScalarAdd>(reversed, pool);
+                    break;
+                default:
+                    FAIL("Unhandled static n-ary node type in test");
+            }
+            REQUIRE(&found_fwd->metadata == &node->metadata);
+            REQUIRE(&found_rev->metadata == &node->metadata);
+        }
+    };
+
+    // Hit the pre-built static table in both child orders with zero dynamic allocations
+    verifyAll();
+    REQUIRE(pool.num_nodes == initial_nodes);
+
+    // Trigger copy-on-write and a subsequent rehash past the 64-slot static table capacity
+    for(uint32_t i = 2; i < 80; ++i){
+        const Metadata* pair[2] = {
+            &Integer::getStaticMemoisedPositive(i).metadata,
+            &Integer::getStaticMemoisedPositive(i + 100).metadata,
+        };
+        Nary::memoiseNaryUnordered<TypeScalarAdd>(pair, pool);
+    }
+
+    // Every static node must still resolve to its exact canonical pointer after growth
+    verifyAll();
 }
 
 #ifdef SUPPORT_NONUNIQUE_UNSORTED

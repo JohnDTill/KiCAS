@@ -57,57 +57,92 @@ void nodeSetFree(void* ptr, size_t bytes) noexcept;
 /// When CacheHash is false, each slot stores only a pointer (half the cache footprint)
 /// and re-hashes on grow; set CacheHash = true for variable-length nodes with expensive
 /// hashing or equality (BigInteger, BigRational, Nary).
-template<class NodeT, class Hash, class Equal, bool CacheHash = false>
+template<class NodeT, class Hash, class Equal, bool CacheHash = false, class SlotNodeT = NodeT>
 class NodeSet {
+public:
     struct CachedSlot {
-        const NodeT* node = nullptr;
+        const SlotNodeT* node = nullptr;
         size_t hash = 0;
     };
-    using Slot = std::conditional_t<CacheHash, CachedSlot, const NodeT*>;
+    using Slot = std::conditional_t<CacheHash, CachedSlot, const SlotNodeT*>;
     static_assert(std::is_trivially_copyable_v<Slot>);
 
-    static const NodeT* slotNode(const Slot& s) noexcept {
+    /// Read-only view of a pre-built (e.g. constexpr) open-addressed slot table.
+    /// Attached to a NodeSet with zero hashing or allocation; copied to the heap on first insert.
+    struct StaticTableView {
+        const Slot* slots = nullptr;
+        size_t count = 0;
+        size_t mask = 0;
+    };
+
+private:
+    static const SlotNodeT* slotNode(const Slot& s) noexcept {
         if constexpr (CacheHash) return s.node;
         else return s;
+    }
+
+    static const NodeT* slotToNode(const SlotNodeT* p) noexcept {
+        if constexpr (std::is_same_v<SlotNodeT, NodeT>) return p;
+        else return p ? &NodeT::downcast(*p) : nullptr;
+    }
+
+    static const SlotNodeT* nodeToSlot(const NodeT& n) noexcept {
+        if constexpr (std::is_same_v<SlotNodeT, NodeT>) return &n;
+        else return &n.metadata;
     }
 
     Slot* slots = nullptr;
     size_t count = 0;
     size_t mask = 0;
     size_t max_load = 0;
+    bool owns_slots = false;
     Hash hasher;
     Equal equal;
 
     void grow() {
         const size_t old_cap = slots ? (mask + 1) : 0;
-        const size_t new_cap = old_cap ? (old_cap * 2) : 16;
+        size_t new_cap = old_cap ? old_cap : 16;
+        if(count >= new_cap - (new_cap >> 2)) new_cap *= 2;
         const size_t new_mask = new_cap - 1;
         Slot* const next = static_cast<Slot*>(detail::nodeSetCalloc(new_cap, sizeof(Slot)));
-        for(size_t k = 0; k < old_cap; ++k){
-            const Slot& s = slots[k];
-            const NodeT* const node = slotNode(s);
-            if(!node) continue;
-            size_t h;
-            if constexpr (CacheHash) h = s.hash;
-            else h = hasher(node);
-            size_t i = h & new_mask;
-            while(slotNode(next[i])) i = (i + 1) & new_mask;
-            next[i] = s;
+        if(!owns_slots && old_cap != 0 && new_cap == old_cap){
+            std::memcpy(next, slots, old_cap * sizeof(Slot));
+        }else{
+            for(size_t k = 0; k < old_cap; ++k){
+                const Slot& s = slots[k];
+                const SlotNodeT* const raw = slotNode(s);
+                if(!raw) continue;
+                size_t h;
+                if constexpr (CacheHash) h = s.hash;
+                else h = hasher(slotToNode(raw));
+                size_t i = h & new_mask;
+                while(slotNode(next[i])) i = (i + 1) & new_mask;
+                next[i] = s;
+            }
         }
-        if(slots) detail::nodeSetFree(slots, old_cap * sizeof(Slot));
+        if(owns_slots && slots) detail::nodeSetFree(slots, old_cap * sizeof(Slot));
         slots = next;
         mask = new_mask;
         max_load = new_cap - (new_cap >> 2);
+        owns_slots = true;
     }
 
 public:
     NodeSet() = default;
     NodeSet(Hash h, Equal e) : hasher(std::move(h)), equal(std::move(e)) {}
+    explicit NodeSet(StaticTableView initial, Hash h = {}, Equal e = {}) noexcept
+        : slots(const_cast<Slot*>(initial.slots)),
+          count(initial.count),
+          mask(initial.mask),
+          max_load(initial.count),
+          owns_slots(false),
+          hasher(std::move(h)),
+          equal(std::move(e)) {}
     NodeSet(const NodeSet&) = delete;
     NodeSet& operator=(const NodeSet&) = delete;
 
     ~NodeSet() noexcept {
-        if(slots) detail::nodeSetFree(slots, (mask + 1) * sizeof(Slot));
+        if(owns_slots && slots) detail::nodeSetFree(slots, (mask + 1) * sizeof(Slot));
     }
 
     template<class Key, class Factory>
@@ -117,11 +152,15 @@ public:
         if(max_load != 0) [[likely]] {
             const Slot* const data = slots;
             i = h & mask;
-            while(const NodeT* const existing = slotNode(data[i])){
+            while(const SlotNodeT* const raw = slotNode(data[i])){
                 if constexpr (CacheHash) {
-                    if(data[i].hash == h && equal(existing, key))
-                        return {*existing, false};
+                    if(data[i].hash == h){
+                        const NodeT* const existing = slotToNode(raw);
+                        if(equal(existing, key))
+                            return {*existing, false};
+                    }
                 } else {
+                    const NodeT* const existing = slotToNode(raw);
                     if(equal(existing, key))
                         return {*existing, false};
                 }
@@ -136,10 +175,11 @@ public:
             i = h & mask;
             while(slotNode(data[i])) i = (i + 1) & mask;
         }
+        const SlotNodeT* const created_slot = nodeToSlot(created);
         if constexpr (CacheHash) {
-            slots[i] = CachedSlot{&created, h};
+            slots[i] = CachedSlot{created_slot, h};
         } else {
-            slots[i] = &created;
+            slots[i] = created_slot;
         }
         ++count;
         return {created, true};
@@ -155,8 +195,10 @@ public:
     }
 
     void clear() noexcept {
-        if(slots) std::memset(slots, 0, (mask + 1) * sizeof(Slot));
-        count = 0;
+        if(owns_slots && slots){
+            std::memset(slots, 0, (mask + 1) * sizeof(Slot));
+            count = 0;
+        }
     }
 };
 

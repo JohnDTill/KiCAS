@@ -12,6 +12,7 @@
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_rationals.h"
 #include "ki_cas_node_template.h"
+#include "ki_cas_static_compound_nodes.h"
 #include <array>
 #include <cassert>
 #endif

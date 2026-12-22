@@ -79,6 +79,28 @@ public:
 };
 static_assert(std::is_standard_layout_v<NaryNode>);
 
+/// Standard-layout compile-time NaryNode with fixed arity `N`.
+/// Layout-compatible with NaryNode so `&node.metadata` can be downcast to `const NaryNode&`.
+template<size_t N>
+struct StaticNaryNode {
+    Metadata metadata;
+    size_t nargs;
+    const Metadata* args[N];
+
+    template<Type type, class... Args>
+    static constexpr StaticNaryNode constexprConstruct(uint32_t node_index, const Args&... kids) noexcept {
+        static_assert(sizeof...(Args) == N);
+        DEBUG_ONLY( static_assert(isNary(type)); )
+        return StaticNaryNode{Metadata(node_index, type), N, {&kids...}};
+    }
+
+    constexpr operator const Metadata&() const noexcept { return metadata; }
+};
+static_assert(std::is_standard_layout_v<StaticNaryNode<2>>);
+static_assert(offsetof(StaticNaryNode<2>, metadata) == offsetof(NaryNode, metadata));
+static_assert(offsetof(StaticNaryNode<2>, nargs) == offsetof(NaryNode, nargs));
+static_assert(offsetof(StaticNaryNode<2>, args) == sizeof(NaryNode));
+
 /// Class for interacting with n-ary nodes
 class Nary {
 public:
