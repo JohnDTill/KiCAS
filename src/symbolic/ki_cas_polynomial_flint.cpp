@@ -736,6 +736,18 @@ static const Metadata* tryExtractRootFromFlintPoly(
     return ans;
 }
 
+// NOTE (soundness / principal-branch caveat):
+// For even `n`, `attemptPolynomialRoot` currently uses branch-free algebraic simplification
+// (`sqrt(P^2) -> P` rather than `|P|`, matching `(x^2)^(1/2) -> x` in `scalarPow`):
+// 1. Principal sign: `sqrt((x - 1)^2)` returns `x - 1`, which has the wrong sign for `x < 1`.
+//    Similarly, FLINT chooses the sign of `sqrt((x - y)^2)` based on `ORD_LEX` leading term
+//    order (which depends on `Metadata::index` / variable creation order).
+// 2. Negative-exponent bias shift (`v.bias`): for even `n`, shifting e.g. `sqrt(x^-2 + 2x^-1 + 1)`
+//    returns `1 + x^-1`, which has the wrong sign for `x in (-1, 0)`.
+// 3. Multiplied symbolic exponents: `decomposeFactor` treats `x^(2a)` as `(x^a)^2`, assuming
+//    real/positive-base power laws.
+// EVENTUALLY: once `abs` / `sgn` (or positivity assumptions) are wired in, wrap odd-multiplicity
+// factors of even roots in `|f|` (and restrict `(x^a)^b -> x^(ab)` accordingly).
 const Metadata* attemptPolynomialRoot(
     const Metadata& node, uint64_t n, NodeStack& stack, NodePool& pool) {
     ASSERT(node.type == TypeScalarAdd);

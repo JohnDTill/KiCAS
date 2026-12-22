@@ -430,6 +430,20 @@ TEST_CASE("Polynomial Factorisation - Exact Polynomial Roots (FLINT)") {
     const Metadata& neg_sq = scalarNeg(scalarPow(scalarAdd(x, _1, stack, pool), _2, stack, pool), stack, pool);
     REQUIRE(scalarSqrt(neg_sq, stack, pool).type == TypeScalarPower);
 
+    // KNOWN SOUNDNESS LIMITATION (principal even roots):
+    // Currently `attemptPolynomialRoot` and `scalarPow` use branch-free algebraic simplification
+    // (`sqrt(P^2) -> P` rather than `|P|`). For `(x - y)^2 == (y - x)^2`, FLINT picks the sign
+    // whose leading term is positive in `ORD_LEX` (which depends on variable index order), and
+    // for `x < 1`, `sqrt((x - 1)^2) == 1 - x != x - 1`.
+    // Uncomment once principal-branch even roots (`|P|`) are implemented:
+    //
+    // const Metadata& xm1 = scalarSub(x, _1, stack, pool);
+    // const Metadata& onemx = scalarSub(_1, x, stack, pool);
+    // REQUIRE(scalarSqrt(scalarPow(xm1, _2, stack, pool), stack, pool) != xm1);
+    // REQUIRE(scalarSqrt(scalarPow(onemx, _2, stack, pool), stack, pool) ==
+    //         scalarSqrt(scalarPow(xm1, _2, stack, pool), stack, pool));  // both should be |x - 1|
+    // REQUIRE(scalarSqrt(scalarPow(x, _2, stack, pool), stack, pool) != x);  // should be |x|
+
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }
 

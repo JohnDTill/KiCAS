@@ -1152,6 +1152,8 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
     }
 
     // Power of a power: (x^a)^b ⇒ x^(a*b)
+    // NOTE (soundness): branch-free algebraic rule (e.g. (x^2)^(1/2) -> x rather than |x|);
+    // EVENTUALLY tighten for even roots / negative bases once `abs`/`sgn` assumptions are wired in.
     if(base.type == TypeScalarPower){
         const BinaryNode& bp = BinaryNode::downcast(base);
         return scalarPow(*bp.lhs, scalarMul(*bp.rhs, exp, stack, pool), stack, pool);
