@@ -31,6 +31,8 @@ bool isNegativeNumber(const Metadata& n) noexcept {
             return mpz_sgn(&BigIntegerNode::downcast(n).payload) < 0;
         case TypeRatBig:
             return mpq_sgn(&BigRationalNode::downcast(n).payload) < 0;
+        case TypeFloat:
+            return FloatNode::downcast(n).payload < 0.0;
         default:
             return false;
     }
@@ -44,9 +46,15 @@ bool extractPiPhaseTerm(const Metadata& term, const Metadata*& out_phase) noexce
     }
     if(term.type == TypeScalarMul){
         const NaryNode& mul = NaryNode::downcast(term);
-        if(mul.nargs == 2 && mul.args[1] == &PI && isExactNumber(mul.args[0]->type)){
-            out_phase = mul.args[0];
-            return true;
+        if(mul.nargs == 2){
+            if(mul.args[1] == &PI && isExactNumber(mul.args[0]->type)){
+                out_phase = mul.args[0];
+                return true;
+            }
+            if(mul.args[0] == &PI && isExactNumber(mul.args[1]->type)){
+                out_phase = mul.args[1];
+                return true;
+            }
         }
     }
     return false;
@@ -54,10 +62,10 @@ bool extractPiPhaseTerm(const Metadata& term, const Metadata*& out_phase) noexce
 
 /// Return true if `term` has a negative leading numeric coefficient.
 bool termHasNegativeCoeff(const Metadata& term) noexcept {
-    if(isExactNumber(term.type)) return isNegativeNumber(term);
+    if(isNumber(term.type)) return isNegativeNumber(term);
     if(term.type == TypeScalarMul){
         const NaryNode& mul = NaryNode::downcast(term);
-        if(isExactNumber(mul.args[0]->type)) return isNegativeNumber(*mul.args[0]);
+        if(isNumber(mul.args[0]->type)) return isNegativeNumber(*mul.args[0]);
     }
     return false;
 }
@@ -66,13 +74,13 @@ bool termHasNegativeCoeff(const Metadata& term) noexcept {
 /// independent of unordered `TypeScalarMul` child order. Returns true if `a` < `b`.
 bool termVarLess(const Metadata& a, const Metadata& b) {
     auto singleKey = [](const Metadata& t, bool& is_multi) noexcept -> uint32_t {
-        if(isExactNumber(t.type)){
+        if(isNumber(t.type)){
             is_multi = false;
             return Integer::getStaticMemoisedPositive(1).metadata.index;
         }
         if(t.type == TypeScalarMul){
             const NaryNode& m = NaryNode::downcast(t);
-            const size_t start = isExactNumber(m.args[0]->type) ? 1 : 0;
+            const size_t start = isNumber(m.args[0]->type) ? 1 : 0;
             if(m.nargs - start == 1){
                 is_multi = false;
                 return m.args[start]->index;
@@ -103,7 +111,7 @@ bool termVarLess(const Metadata& a, const Metadata& b) {
         void fill(const Metadata& t) {
             if(t.type == TypeScalarMul){
                 const NaryNode& m = NaryNode::downcast(t);
-                const size_t start = isExactNumber(m.args[0]->type) ? 1 : 0;
+                const size_t start = isNumber(m.args[0]->type) ? 1 : 0;
                 len = m.nargs - start;
                 if(len > small.size()) [[unlikely]] {
                     big.resize(len);
@@ -116,7 +124,7 @@ bool termVarLess(const Metadata& a, const Metadata& b) {
             }else{
                 ptr = small.data();
                 len = 1;
-                ptr[0] = isExactNumber(t.type)
+                ptr[0] = isNumber(t.type)
                     ? Integer::getStaticMemoisedPositive(1).metadata.index
                     : t.index;
             }
@@ -138,6 +146,7 @@ bool shouldNegateTrigArg(const Metadata& in) {
             return true;
         case TypeIntBig:
         case TypeRatBig:
+        case TypeFloat:
             return isNegativeNumber(in);
         case TypeScalarMul: {
             const Metadata* unused_phase = nullptr;
@@ -222,9 +231,11 @@ const Metadata& getCanonicalPhase(const Metadata& phase, bool& shift_by_half_per
 
 /// Evaluate `cos(canonical_phase * π)` with optional sign flip (`shift_by_half_period`),
 /// where `canonical_phase` is already reduced to `[0, 1)`.
+/// `arg_in` is only used if `phase_unchanged` is true and no closed form applies.
 const Metadata& exactCosine(
     const Metadata& arg_in,
     const Metadata& canonical_phase,
+    bool phase_unchanged,
     bool flip_sign,
     NodeStack& stack,
     NodePool& pool) {
@@ -233,15 +244,14 @@ const Metadata& exactCosine(
 
     if(canonical_phase.type == TypeRatNativePos){
         NativeRational r = NativeRationalNode::downcast(canonical_phase).payload;
-        const Metadata* arg = &arg_in;
 
         // Reflect second quadrant (π/2, π) into [0, π/2] via cos(π - θ) = -cos(θ).
         // Avoid 2 * r.num overflow by checking r.num > r.den - r.num.
+        bool reflected = false;
         if(r.num > r.den - r.num){
             flip_sign = !flip_sign;
             r.num = r.den - r.num;
-            const Metadata& ref_phase = Rational::memoiseRationalPositiveAlreadyReduced(r, pool);
-            arg = &scalarMul(ref_phase, PI, stack, pool);
+            reflected = true;
         }
 
         // Exact unnested closed forms for rational multiples of π in [0, π/2] (all statically memoised).
@@ -271,6 +281,15 @@ const Metadata& exactCosine(
                 ASSERT(r.num == 5);
                 return flip_sign ? NEG_COS_FIVE_PI_OVER_12.metadata : COS_FIVE_PI_OVER_12.metadata;
             default: {
+                const Metadata* arg = &arg_in;
+                if(reflected){
+                    const Metadata& ref_phase = Rational::memoiseRationalPositiveAlreadyReduced(r, pool);
+                    const Metadata* pair[2] = {&ref_phase, &PI};
+                    arg = &Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(pair, 2), pool).metadata;
+                }else if(!phase_unchanged){
+                    const Metadata* pair[2] = {&canonical_phase, &PI};
+                    arg = &Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(pair, 2), pool).metadata;
+                }
                 const Metadata& ans = Unary::memoiseUnary<TypeCos>(*arg, pool);
                 return flip_sign ? scalarNeg(ans, stack, pool) : ans;
             }
@@ -290,9 +309,14 @@ const Metadata& exactCosine(
             ref->_mp_num = *diff;  // Transfer ownership of `diff`
             mpz_init_set(mpq_denref(ref), &bq._mp_den);
             const Metadata& ref_phase = Rational::memoiseRatWithOwnership(*ref, pool);
-            arg = &scalarMul(ref_phase, PI, stack, pool);
+            const Metadata* pair[2] = {&ref_phase, &PI};
+            arg = &Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(pair, 2), pool).metadata;
         }else{
             mpz_clear(diff);
+            if(!phase_unchanged){
+                const Metadata* pair[2] = {&canonical_phase, &PI};
+                arg = &Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(pair, 2), pool).metadata;
+            }
         }
 
         const Metadata& ans = Unary::memoiseUnary<TypeCos>(*arg, pool);
@@ -336,41 +360,32 @@ const Metadata& cosWithPhase(
     bool shift_by_half_period = false;
     const Metadata& canonical_phase = getCanonicalPhase(phase, shift_by_half_period, pool);
 
+    if(phase_only)
+        return exactCosine(in_arg, canonical_phase, &canonical_phase == &phase, shift_by_half_period, stack, pool);
+
     const Metadata* in = &in_arg;
     if(&canonical_phase != &phase){
-        if(phase_only){
-            if(canonical_phase.type == TypeZero){
-                in = &Integer::getStaticMemoisedPositive(0).metadata;
+        // Direct phase-term replacement in the canonical TypeScalarAdd (avoids sub + mul + add).
+        const NaryNode& add = NaryNode::downcast(in_arg);
+        if(canonical_phase.type == TypeZero){
+            if(add.nargs == 2){
+                in = add.args[1 - phase_term_idx];
             }else{
-                const Metadata* pair[2] = {&canonical_phase, &PI};
-                in = &Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(pair, 2), pool).metadata;
-            }
-        }else{
-            // Direct phase-term replacement in the canonical TypeScalarAdd (avoids sub + mul + add).
-            const NaryNode& add = NaryNode::downcast(in_arg);
-            if(canonical_phase.type == TypeZero){
-                if(add.nargs == 2){
-                    in = add.args[1 - phase_term_idx];
-                }else{
-                    auto frame = stack.frame();
-                    for(size_t i = 0; i < add.nargs; ++i)
-                        if(i != phase_term_idx) frame.push(*add.args[i]);
-                    in = &Nary::memoiseNaryUnordered<TypeScalarAdd>(frame.span(), pool).metadata;
-                }
-            }else{
-                const Metadata* pair[2] = {&canonical_phase, &PI};
-                const Metadata& new_phase_term = Nary::memoiseNaryUnordered<TypeScalarMul>(
-                    std::span<const Metadata* const>(pair, 2), pool);
                 auto frame = stack.frame();
                 for(size_t i = 0; i < add.nargs; ++i)
-                    frame.push(i == phase_term_idx ? new_phase_term : *add.args[i]);
+                    if(i != phase_term_idx) frame.push(*add.args[i]);
                 in = &Nary::memoiseNaryUnordered<TypeScalarAdd>(frame.span(), pool).metadata;
             }
+        }else{
+            const Metadata* pair[2] = {&canonical_phase, &PI};
+            const Metadata& new_phase_term = Nary::memoiseNaryUnordered<TypeScalarMul>(
+                std::span<const Metadata* const>(pair, 2), pool);
+            auto frame = stack.frame();
+            for(size_t i = 0; i < add.nargs; ++i)
+                frame.push(i == phase_term_idx ? new_phase_term : *add.args[i]);
+            in = &Nary::memoiseNaryUnordered<TypeScalarAdd>(frame.span(), pool).metadata;
         }
     }
-
-    if(phase_only)
-        return exactCosine(*in, canonical_phase, shift_by_half_period, stack, pool);
 
     const Metadata& one = Integer::getStaticMemoisedPositive(1);
     const Metadata& two = Integer::getStaticMemoisedPositive(2);
@@ -443,23 +458,33 @@ const Metadata& scalarCos(const Metadata& arg, NodeStack& stack, NodePool& pool)
 }
 
 const Metadata& scalarSin(const Metadata& arg, NodeStack& stack, NodePool& pool) {
+    if(arg.type == TypeFloat)
+        return Float::memoiseFloat(std::sin(FloatNode::downcast(arg).payload), pool);
     // sin(x) = -cos(x + π/2), keeping phase in canonical [0, π) without an extra shift pass.
     return scalarNeg(scalarCos(scalarAdd(arg, PI_OVER_2, stack, pool), stack, pool), stack, pool);
 }
 
 const Metadata& scalarTan(const Metadata& arg, NodeStack& stack, NodePool& pool) {
+    if(arg.type == TypeFloat)
+        return Float::memoiseFloat(std::tan(FloatNode::downcast(arg).payload), pool);
     return scalarDiv(scalarSin(arg, stack, pool), scalarCos(arg, stack, pool), stack, pool);
 }
 
 const Metadata& scalarSec(const Metadata& arg, NodeStack& stack, NodePool& pool) {
+    if(arg.type == TypeFloat)
+        return Float::memoiseFloat(1.0 / std::cos(FloatNode::downcast(arg).payload), pool);
     return scalarReciprocal(scalarCos(arg, stack, pool), stack, pool);
 }
 
 const Metadata& scalarCsc(const Metadata& arg, NodeStack& stack, NodePool& pool) {
+    if(arg.type == TypeFloat)
+        return Float::memoiseFloat(1.0 / std::sin(FloatNode::downcast(arg).payload), pool);
     return scalarReciprocal(scalarSin(arg, stack, pool), stack, pool);
 }
 
 const Metadata& scalarCot(const Metadata& arg, NodeStack& stack, NodePool& pool) {
+    if(arg.type == TypeFloat)
+        return Float::memoiseFloat(1.0 / std::tan(FloatNode::downcast(arg).payload), pool);
     return scalarDiv(scalarCos(arg, stack, pool), scalarSin(arg, stack, pool), stack, pool);
 }
 
@@ -489,6 +514,8 @@ const Metadata& scalarArccos(const Metadata& arg, NodeStack& stack, NodePool& po
 }
 
 const Metadata& scalarArcsin(const Metadata& arg, NodeStack& stack, NodePool& pool) {
+    if(arg.type == TypeFloat)
+        return Float::memoiseFloat(std::asin(FloatNode::downcast(arg).payload), pool);
     return scalarSub(PI_OVER_2, scalarArccos(arg, stack, pool), stack, pool);
 }
 
@@ -522,14 +549,22 @@ const Metadata& scalarArctan(const Metadata& arg, NodeStack& stack, NodePool& po
 }
 
 const Metadata& scalarArccot(const Metadata& arg, NodeStack& stack, NodePool& pool) {
+    if(arg.type == TypeFloat){
+        constexpr double kPiOver2 = 1.57079632679489661923132169163975144;
+        return Float::memoiseFloat(kPiOver2 - std::atan(FloatNode::downcast(arg).payload), pool);
+    }
     return scalarSub(PI_OVER_2, scalarArctan(arg, stack, pool), stack, pool);
 }
 
 const Metadata& scalarArcsec(const Metadata& arg, NodeStack& stack, NodePool& pool) {
+    if(arg.type == TypeFloat)
+        return Float::memoiseFloat(std::acos(1.0 / FloatNode::downcast(arg).payload), pool);
     return scalarArccos(scalarReciprocal(arg, stack, pool), stack, pool);
 }
 
 const Metadata& scalarArccsc(const Metadata& arg, NodeStack& stack, NodePool& pool) {
+    if(arg.type == TypeFloat)
+        return Float::memoiseFloat(std::asin(1.0 / FloatNode::downcast(arg).payload), pool);
     return scalarArcsin(scalarReciprocal(arg, stack, pool), stack, pool);
 }
 

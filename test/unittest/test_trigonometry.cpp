@@ -1,6 +1,8 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "ki_cas_big_num_wrapper.h"
+#include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_pool.h"
 #include "ki_cas_node_rationals.h"
@@ -10,6 +12,7 @@
 #include "ki_cas_static_compound_nodes.h"
 #include "ki_cas_trigonometry.h"
 
+#include <cmath>
 #include <initializer_list>
 #include <string>
 
@@ -483,6 +486,51 @@ TEST_CASE("Trigonometry - Pre-Memoised Static Compound Nodes") {
 
         // Zero dynamic nodes should have been allocated in the pool!
         REQUIRE(pool.num_nodes == initial_nodes);
+    }
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+}
+
+TEST_CASE("Trigonometry - Floating Point Evaluation and Sign Symmetry") {
+    {
+        NodePool pool;
+        NodeStack stack;
+
+        const Metadata& f05 = Float::memoiseFloat(0.5, pool);
+        const Metadata& fn05 = Float::memoiseFloat(-0.5, pool);
+        const Metadata& f2 = Float::memoiseFloat(2.0, pool);
+        const Metadata& x = Symbol::createSymbol("x", pool);
+
+        auto floatVal = [](const Metadata& n) -> double {
+            REQUIRE(n.type == TypeFloat);
+            return FloatNode::downcast(n).payload;
+        };
+
+        REQUIRE(floatVal(scalarCos(f05, stack, pool)) == Catch::Approx(std::cos(0.5)));
+        REQUIRE(floatVal(scalarSin(f05, stack, pool)) == Catch::Approx(std::sin(0.5)));
+        REQUIRE(floatVal(scalarTan(f05, stack, pool)) == Catch::Approx(std::tan(0.5)));
+        REQUIRE(floatVal(scalarSec(f05, stack, pool)) == Catch::Approx(1.0 / std::cos(0.5)));
+        REQUIRE(floatVal(scalarCsc(f05, stack, pool)) == Catch::Approx(1.0 / std::sin(0.5)));
+        REQUIRE(floatVal(scalarCot(f05, stack, pool)) == Catch::Approx(1.0 / std::tan(0.5)));
+
+        REQUIRE(floatVal(scalarArccos(f05, stack, pool)) == Catch::Approx(std::acos(0.5)));
+        REQUIRE(floatVal(scalarArcsin(f05, stack, pool)) == Catch::Approx(std::asin(0.5)));
+        REQUIRE(floatVal(scalarArctan(f05, stack, pool)) == Catch::Approx(std::atan(0.5)));
+        REQUIRE(floatVal(scalarArccot(f05, stack, pool)) == Catch::Approx(1.5707963267948966 - std::atan(0.5)));
+        REQUIRE(floatVal(scalarArcsec(f2, stack, pool)) == Catch::Approx(std::acos(0.5)));
+        REQUIRE(floatVal(scalarArccsc(f2, stack, pool)) == Catch::Approx(std::asin(0.5)));
+
+        // Even/odd sign canonicalisation with negative float coefficients
+        // (Floats are not pointer-deduplicated, so compare printed canonical form.)
+        std::string s_neg, s_pos;
+        appendStringTypeset(s_neg, scalarCos(scalarMul(fn05, x, stack, pool), stack, pool));
+        appendStringTypeset(s_pos, scalarCos(scalarMul(f05, x, stack, pool), stack, pool));
+        REQUIRE(s_neg == s_pos);
+
+        s_neg.clear();
+        s_pos.clear();
+        appendStringTypeset(s_neg, scalarSin(scalarMul(fn05, x, stack, pool), stack, pool));
+        appendStringTypeset(s_pos, scalarNeg(scalarSin(scalarMul(f05, x, stack, pool), stack, pool), stack, pool));
+        REQUIRE(s_neg == s_pos);
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }
