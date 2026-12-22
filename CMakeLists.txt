@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(gmp REQUIRED IMPORTED_TARGET gmp mpfr)
+find_package(mimalloc CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
@@ -88,6 +89,7 @@ target_link_libraries(ki_cas_numeric_lib
         PkgConfig::gmp
         "${flint_DYNAMIC_LIBRARY}"
     PRIVATE
+        $<IF:$<TARGET_EXISTS:mimalloc-static>,mimalloc-static,mimalloc>
         Threads::Threads
 )
 

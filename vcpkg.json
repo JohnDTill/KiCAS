@@ -9,9 +9,14 @@
       "features": [
         "fat"
       ],
-      "platform": "!windows | mingw"
+      "platform": "!windows",
+      "$comment": "EVENTUALLY: use enable-fat on mingw and Windows when upstream GMP supports it"
     },
     "flint",
+    {
+      "name": "mimalloc",
+      "default-features": false
+    },
     "catch2"
   ]
 }

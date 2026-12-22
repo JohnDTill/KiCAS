@@ -12,7 +12,7 @@ namespace Node {
 #ifndef NDEBUG
 bool areArgsUnique(
     std::span<const Metadata* const> kids,
-    std::vector<NodeScratchSpace>& scratch) noexcept {
+    NodeScratchBuffer& scratch) noexcept {
     for(auto kid : kids) scratch[kid->index].is_visited = false;
 
     for(auto kid : kids){
@@ -25,43 +25,86 @@ bool areArgsUnique(
 }
 #endif
 
+namespace {
+
+/// Exact multiset equality for 3 mismatched elements where `a0 != b0`.
+inline bool equalMultiset3(
+    const Metadata* a0, const Metadata* a1, const Metadata* a2,
+    const Metadata* b0, const Metadata* b1, const Metadata* b2) noexcept {
+    if(a0 == b1) return (a1 == b0 && a2 == b2) || (a1 == b2 && a2 == b0);
+    if(a0 == b2) return (a1 == b0 && a2 == b1) || (a1 == b1 && a2 == b0);
+    return false;
+}
+
+}  // namespace
+
 bool NaryEqualityUnordered::operator()(
     NaryNodeKey a, NaryNodeKey b) const {
-    if(a.type != b.type || a.kids.size() != b.kids.size()) return false;
-    if(a.kids.size() == 2)
+    const size_t n = a.kids.size();
+    if(a.type != b.type || n != b.kids.size()) return false;
+    if(n == 2)
         return (a.kids[0] == b.kids[0] && a.kids[1] == b.kids[1])
             || (a.kids[0] == b.kids[1] && a.kids[1] == b.kids[0]);
 
     auto& s = *scratch;
-    if(s.size() < *num_nodes) [[unlikely]] s.resize(*num_nodes);
+    #ifndef NDEBUG
+    s.ensureCapacity(*num_nodes);
     ASSERT(areArgsUnique(a.kids, s));
     ASSERT(areArgsUnique(b.kids, s));
+    #endif
 
-    for(auto kid : a.kids) s[kid->index].is_visited = true;
-    for(auto kid : b.kids) s[kid->index].is_visited = false;
-    for(auto kid : a.kids) if(s[kid->index].is_visited) return false;
+    // Fast contiguous L1 prefix scan: avoids `kid->index` chasing and scratch writes on order-matching hits.
+    size_t diff = 0;
+    while(diff < n && a.kids[diff] == b.kids[diff]) ++diff;
+    const size_t rem = n - diff;
+    if(rem == 0) return true;
+    if(rem == 1) return false;
+    if(rem == 2) return a.kids[diff] == b.kids[diff + 1] && a.kids[diff + 1] == b.kids[diff];
+    if(rem == 3)
+        return equalMultiset3(
+            a.kids[diff], a.kids[diff + 1], a.kids[diff + 2],
+            b.kids[diff], b.kids[diff + 1], b.kids[diff + 2]);
+
+    s.ensureCapacity(*num_nodes);
+    const auto a_rem = a.kids.subspan(diff);
+    const auto b_rem = b.kids.subspan(diff);
+    for(auto kid : a_rem) s[kid->index].is_visited = true;
+    for(auto kid : b_rem) s[kid->index].is_visited = false;
+    for(auto kid : a_rem) if(s[kid->index].is_visited) return false;
     return true;
 }
 
 #ifdef SUPPORT_NONUNIQUE_UNSORTED
 bool NaryEqualityUnorderedNonunique::operator()(
     NaryNodeKey a, NaryNodeKey b) const {
-    if(a.type != b.type || a.kids.size() != b.kids.size()) return false;
-    if(a.kids.size() == 2)
+    const size_t n = a.kids.size();
+    if(a.type != b.type || n != b.kids.size()) return false;
+    if(n == 2)
         return (a.kids[0] == b.kids[0] && a.kids[1] == b.kids[1])
             || (a.kids[0] == b.kids[1] && a.kids[1] == b.kids[0]);
 
     // No overflow concerns because we'll never have that many child nodes
-    assert(a.kids.size() < std::numeric_limits<uint16_t>::max());
-    assert(b.kids.size() < std::numeric_limits<uint16_t>::max());
+    assert(n < std::numeric_limits<uint16_t>::max());
+
+    size_t diff = 0;
+    while(diff < n && a.kids[diff] == b.kids[diff]) ++diff;
+    const size_t rem = n - diff;
+    if(rem == 0) return true;
+    if(rem == 1) return false;
+    if(rem == 2) return a.kids[diff] == b.kids[diff + 1] && a.kids[diff + 1] == b.kids[diff];
+    if(rem == 3)
+        return equalMultiset3(
+            a.kids[diff], a.kids[diff + 1], a.kids[diff + 2],
+            b.kids[diff], b.kids[diff + 1], b.kids[diff + 2]);
 
     auto& s = *scratch;
-    if(s.size() < *num_nodes) [[unlikely]] s.resize(*num_nodes);
-
-    for(auto kid : a.kids) s[kid->index].count = 0;
-    for(auto kid : a.kids) s[kid->index].count++;
-    for(auto kid : b.kids) s[kid->index].count--;
-    for(auto kid : a.kids) if(s[kid->index].count != 0) return false;
+    s.ensureCapacity(*num_nodes);
+    const auto a_rem = a.kids.subspan(diff);
+    const auto b_rem = b.kids.subspan(diff);
+    for(auto kid : a_rem) s[kid->index].count = 0;
+    for(auto kid : a_rem) s[kid->index].count++;
+    for(auto kid : b_rem) s[kid->index].count--;
+    for(auto kid : a_rem) if(s[kid->index].count != 0) return false;
     return true;
 }
 
@@ -72,7 +115,7 @@ bool NaryEqualityUnorderedNonunique::operator()(
 /// Modify a list inplace to remove duplicates.
 /// This invalidates `args`, with the return value assuming its lifetime.
 std::span<const Metadata*> removeDuplicatesInPlace(
-    std::span<const Metadata*> args, std::vector<NodeScratchSpace>& scratch) noexcept {
+    std::span<const Metadata*> args, NodeScratchBuffer& scratch) noexcept {
 
     for(const Metadata* const node : args) scratch[node->index].is_visited = false;
 

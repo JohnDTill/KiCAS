@@ -33,7 +33,7 @@ def _format_cases(type_names: list[str]) -> str:
 
 def _filter_by_arity(node_types, arity: str):
     nodes = [n for n in node_types if n.arity == arity]
-    if arity in ("Binary", "N-ary"):
+    if arity == "N-ary":
         for n in nodes:
             if n.commutative not in ('Y', 'N'):
                 raise ValueError(
@@ -86,7 +86,7 @@ def generate_unary(node_types, source: Path = NODE_TYPES_FILE) -> None:
 
 def generate_binary(node_types, source: Path = NODE_TYPES_FILE) -> None:
     """Generate enum entries, switch cases, and template instantiations for binary nodes."""
-    all_types, comm, noncomm = _filter_by_arity(node_types, "Binary")
+    all_types, _, _ = _filter_by_arity(node_types, "Binary")
     methods = [
         ("createBinary", "(const Metadata& lhs, const Metadata& rhs, NodePool& pool)"),
         ("memoiseBinary", "(const Metadata& lhs, const Metadata& rhs, NodePool& pool)"),
@@ -99,8 +99,6 @@ def generate_binary(node_types, source: Path = NODE_TYPES_FILE) -> None:
 
     write_if_changed("binary_types.inc", _format_types(all_types), inputs=(source,))
     write_if_changed("binary_cases.inc", _format_cases(all_types), inputs=(source,))
-    write_if_changed("binary_cases_commutative.inc", _format_cases(comm), inputs=(source,))
-    write_if_changed("binary_cases_noncommutative.inc", _format_cases(noncomm), inputs=(source,))
     write_if_changed("binary_instantiations.inc", instantiations, inputs=(source,))
 
 

@@ -7,6 +7,7 @@ RUN apt-get update && \
       pkg-config \
       python3 \
       libflint-dev \
+      libmimalloc-dev \
       catch2 && \
     rm -rf /var/lib/apt/lists/*
 

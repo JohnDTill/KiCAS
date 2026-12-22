@@ -35,11 +35,7 @@ struct NodePool {
 
     // Scratch space
 private:
-    std::vector<NodeScratchSpace> scratch_space;
-    void growScratchSpaceToFit(){
-        if(scratch_space.size() < num_nodes) [[unlikely]]
-            scratch_space.resize(num_nodes);
-    }
+    NodeScratchBuffer scratch_space;
 
 public:
     // Specific encapsulated management
@@ -62,8 +58,8 @@ public:
     #endif
 
 public:
-    std::vector<NodeScratchSpace>& scratchSpace() {
-        growScratchSpaceToFit();
+    NodeScratchBuffer& scratchSpace() {
+        scratch_space.ensureCapacity(num_nodes);
         return scratch_space;
     }
 

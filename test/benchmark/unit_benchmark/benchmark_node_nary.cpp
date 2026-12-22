@@ -6,7 +6,11 @@
 
 #include "ki_cas_node_integers.h"
 
+#include <optional>
+
 using namespace KiCAS2::Node;
+
+static constexpr uint32_t kResetNodeThreshold = 2'000'000;
 
 std::vector<const Metadata*> makeVec() {
     std::vector<const Metadata*> vec;
@@ -24,84 +28,102 @@ const Metadata* const * data = vec.data();
 TEST_CASE("N-ary") {
     SECTION("Create"){
         BENCHMARK_ADVANCED( "binary" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::createNary<TypeScalarMul>(std::span(&data[i], 2), pool);
+                    Nary::createNary<TypeScalarMul>(std::span(&data[i], 2), *pool);
             });
         };
 
         BENCHMARK_ADVANCED( "5 children" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::createNary<TypeScalarMul>(std::span(&data[i], 5), pool);
+                    Nary::createNary<TypeScalarMul>(std::span(&data[i], 5), *pool);
             });
         };
 
         BENCHMARK_ADVANCED( "25 children" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::createNary<TypeScalarMul>(std::span(&data[i], 25), pool);
+                    Nary::createNary<TypeScalarMul>(std::span(&data[i], 25), *pool);
             });
         };
     }
 
     SECTION("Memoise - ordered - new"){
         BENCHMARK_ADVANCED( "binary" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::memoiseNaryOrdered<TypeMatrixMul>(std::span(&data[i], 2), pool);
-                pool.nary_manager.memoised_ordered.clear();
+                    Nary::memoiseNaryOrdered<TypeMatrixMul>(std::span(&data[i], 2), *pool);
+                pool->nary_manager.memoised_ordered.clear();
             });
         };
 
         BENCHMARK_ADVANCED( "5 children" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::memoiseNaryOrdered<TypeMatrixMul>(std::span(&data[i], 5), pool);
-                pool.nary_manager.memoised_ordered.clear();
+                    Nary::memoiseNaryOrdered<TypeMatrixMul>(std::span(&data[i], 5), *pool);
+                pool->nary_manager.memoised_ordered.clear();
             });
         };
 
         BENCHMARK_ADVANCED( "25 children" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::memoiseNaryOrdered<TypeMatrixMul>(std::span(&data[i], 25), pool);
-                pool.nary_manager.memoised_ordered.clear();
+                    Nary::memoiseNaryOrdered<TypeMatrixMul>(std::span(&data[i], 25), *pool);
+                pool->nary_manager.memoised_ordered.clear();
             });
         };
     }
 
     SECTION("Memoise - unordered - new"){
         BENCHMARK_ADVANCED( "binary" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::memoiseNaryUnordered<TypeScalarMul>(std::span(&data[i], 2), pool);
-                pool.nary_manager.memoised_unordered.clear();
+                    Nary::memoiseNaryUnordered<TypeScalarMul>(std::span(&data[i], 2), *pool);
+                pool->nary_manager.memoised_unordered.clear();
             });
         };
 
         BENCHMARK_ADVANCED( "5 children" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::memoiseNaryUnordered<TypeScalarMul>(std::span(&data[i], 5), pool);
-                pool.nary_manager.memoised_unordered.clear();
+                    Nary::memoiseNaryUnordered<TypeScalarMul>(std::span(&data[i], 5), *pool);
+                pool->nary_manager.memoised_unordered.clear();
             });
         };
 
         BENCHMARK_ADVANCED( "25 children" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::memoiseNaryUnordered<TypeScalarMul>(std::span(&data[i], 25), pool);
-                pool.nary_manager.memoised_unordered.clear();
+                    Nary::memoiseNaryUnordered<TypeScalarMul>(std::span(&data[i], 25), *pool);
+                pool->nary_manager.memoised_unordered.clear();
             });
         };
     }
@@ -109,29 +131,35 @@ TEST_CASE("N-ary") {
     #ifdef SUPPORT_NONUNIQUE_UNSORTED
     SECTION("Memoise - unordered, non-unique - new"){
         BENCHMARK_ADVANCED( "binary" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::memoiseNaryUnorderedNonunique<TypeScalarMul>(std::span(&data[i], 2), pool);
-                pool.nary_manager.memoised_unordered_nonunique.clear();
+                    Nary::memoiseNaryUnorderedNonunique<TypeScalarMul>(std::span(&data[i], 2), *pool);
+                pool->nary_manager.memoised_unordered_nonunique.clear();
             });
         };
 
         BENCHMARK_ADVANCED( "5 children" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::memoiseNaryUnorderedNonunique<TypeScalarMul>(std::span(&data[i], 5), pool);
-                pool.nary_manager.memoised_unordered_nonunique.clear();
+                    Nary::memoiseNaryUnorderedNonunique<TypeScalarMul>(std::span(&data[i], 5), *pool);
+                pool->nary_manager.memoised_unordered_nonunique.clear();
             });
         };
 
         BENCHMARK_ADVANCED( "25 children" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(size_t i = 0; i <= 100; i++)
-                    Nary::memoiseNaryUnorderedNonunique<TypeScalarMul>(std::span(&data[i], 25), pool);
-                pool.nary_manager.memoised_unordered_nonunique.clear();
+                    Nary::memoiseNaryUnorderedNonunique<TypeScalarMul>(std::span(&data[i], 25), *pool);
+                pool->nary_manager.memoised_unordered_nonunique.clear();
             });
         };
     }

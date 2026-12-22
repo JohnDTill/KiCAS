@@ -67,30 +67,6 @@ inline constexpr bool isBinary(const Metadata& metadata) noexcept {
     return isBinary(metadata.type);
 }
 
-inline constexpr bool isBinaryUnordered(Type type) noexcept {
-    switch(type){
-        #include "ki_cas_constexpr_memoised_node_codegen_binary_cases_commutative.inc"
-    default:
-        return false;
-    }
-}
-
-inline constexpr bool isBinaryUnordered(const Metadata& metadata) noexcept {
-    return isBinaryUnordered(metadata.type);
-}
-
-inline constexpr bool isBinaryOrdered(Type type) noexcept {
-    switch(type){
-        #include "ki_cas_constexpr_memoised_node_codegen_binary_cases_noncommutative.inc"
-    default:
-        return false;
-    }
-}
-
-inline constexpr bool isBinaryOrdered(const Metadata& metadata) noexcept {
-    return isBinaryOrdered(metadata.type);
-}
-
 inline constexpr bool isNary(Type type) noexcept {
     switch(type){
         #include "ki_cas_constexpr_memoised_node_codegen_nary_cases.inc"

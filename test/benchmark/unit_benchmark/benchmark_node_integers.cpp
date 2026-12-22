@@ -4,7 +4,11 @@
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_pool.h"
 
+#include <optional>
+
 using namespace KiCAS2::Node;
+
+static constexpr uint32_t kResetNodeThreshold = 2'000'000;
 
 TEST_CASE("Create int") {
     SECTION("Pre-memoised"){
@@ -21,10 +25,12 @@ TEST_CASE("Create int") {
 
     SECTION("Allocated"){
         BENCHMARK_ADVANCED( "Allocated" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(uint64_t i = IntegerTestAccessor::staticMemoisedMax + 1; i <= IntegerTestAccessor::staticMemoisedMax + 200; i++)
-                    Integer::createIntPositive(i, pool);
+                    Integer::createIntPositive(i, *pool);
             });
         };
     }
@@ -45,11 +51,13 @@ TEST_CASE("Memoise int") {
 
     SECTION("Word new"){
         BENCHMARK_ADVANCED( "Word new" )(Catch::Benchmark::Chronometer meter) {
-            NodePool pool;
+            std::optional<NodePool> pool;
+            pool.emplace();
             meter.measure([&](){
+                if(pool->num_nodes > kResetNodeThreshold) [[unlikely]] pool.emplace();
                 for(uint64_t i = IntegerTestAccessor::staticMemoisedMax + 1; i <= IntegerTestAccessor::staticMemoisedMax + 200; i++)
-                    Integer::memoiseIntPositive(i, pool);
-                pool.int_manager.memoised_native.clear();
+                    Integer::memoiseIntPositive(i, *pool);
+                pool->int_manager.memoised_native.clear();
             });
         };
     }
