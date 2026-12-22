@@ -253,8 +253,8 @@ TEST_CASE("ExactReal Benchmarks") {
 
         std::vector<const Metadata*> rat64_nodes;
         for(uint64_t i = 1; i <= 50; ++i){
-            const uint64_t num = 3000000000ULL + i * 2ULL;
-            const uint64_t den = 3000000001ULL;
+            const uint64_t num = 4294967310ULL + i * 2ULL;
+            const uint64_t den = 4294967311ULL;  // smallest prime > UINT32_MAX
             rat64_nodes.push_back(&((i & 1)
                 ? Rational::memoiseRationalPositive(NativeRational(num, den), pool)
                 : Rational::memoiseRationalNegative(NativeRational(num, den), pool)));
@@ -276,10 +276,10 @@ TEST_CASE("ExactReal Benchmarks") {
             return z;
         };
 
-        const Metadata& pos_i64 = Integer::memoiseIntPositive(2500000000ULL, pool);
-        const Metadata& neg_i64 = Integer::memoiseIntNegative(2500000000ULL, pool);
+        const Metadata& pos_i64 = Integer::memoiseIntPositive(1500000000ULL, pool);
+        const Metadata& neg_i64 = Integer::memoiseIntNegative(1500000000ULL, pool);
         BENCHMARK("ExactReal: addNode x50 Rat64 + Int64 (alternating sign)") {
-            ExactReal acc = ExactReal::fromRational(3000000000LL, 3000000001ULL);
+            ExactReal acc = ExactReal::fromRational(5000000000LL, 5000000001ULL);
             for(int i = 0; i < 50; ++i) acc.addNode((i & 1) ? neg_i64 : pos_i64);
             acc.reduce();
             return acc.isZero();
@@ -288,8 +288,8 @@ TEST_CASE("ExactReal Benchmarks") {
         BENCHMARK("fmpq_t: addNode x50 Rat64 + Int64 (alternating sign)") {
             fmpq_t acc;
             fmpq_init(acc);
-            setFmpzFromU64(fmpq_numref(acc), 3000000000ULL, false);
-            setFmpzFromU64(fmpq_denref(acc), 3000000001ULL, false);
+            setFmpzFromU64(fmpq_numref(acc), 5000000000ULL, false);
+            setFmpzFromU64(fmpq_denref(acc), 5000000001ULL, false);
             for(int i = 0; i < 50; ++i) fmpqAddNode(acc, (i & 1) ? neg_i64 : pos_i64);
             const bool z = fmpq_is_zero(acc);
             fmpq_clear(acc);

@@ -86,22 +86,22 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
     SECTION("Int32 -> Int64 -> BigInt widening and cancellation") {
         NodePool pool;
 
-        ExactReal x(INT32_MAX);
-        REQUIRE(x.getTag() == ExactReal::Tag::Int32);
+        ExactReal x(static_cast<int64_t>(UINT32_MAX));
+        REQUIRE(x.getTag() == ExactReal::Tag::Int32Pos);
 
         x += ExactReal(1);
-        REQUIRE(x.getTag() == ExactReal::Tag::Int64);
-        REQUIRE(nodeStr(x.memoise(pool)) == "2147483648");
+        REQUIRE(x.getTag() == ExactReal::Tag::Int64Pos);
+        REQUIRE(nodeStr(x.memoise(pool)) == "4294967296");
 
         x -= ExactReal(1);
-        REQUIRE(x.getTag() == ExactReal::Tag::Int32);
-        REQUIRE(nodeStr(x.memoise(pool)) == "2147483647");
+        REQUIRE(x.getTag() == ExactReal::Tag::Int32Pos);
+        REQUIRE(nodeStr(x.memoise(pool)) == "4294967295");
 
-        ExactReal big(INT64_MAX);
-        REQUIRE(big.getTag() == ExactReal::Tag::Int64);
+        ExactReal big = ExactReal::fromNode(Integer::memoiseIntPositive(UINT64_MAX, pool));
+        REQUIRE(big.getTag() == ExactReal::Tag::Int64Pos);
         big += ExactReal(1);
         REQUIRE(big.getTag() == ExactReal::Tag::BigInt);
-        REQUIRE(nodeStr(big.memoise(pool)) == "9223372036854775808");
+        REQUIRE(nodeStr(big.memoise(pool)) == "18446744073709551616");
 
         // 64x64 -> 128-bit -> BigInt
         ExactReal prod(INT64_MAX);
@@ -116,33 +116,33 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
 
         ExactReal a = ExactReal::fromRational(1, 2);
         ExactReal b = ExactReal::fromRational(1, 3);
-        REQUIRE(a.getTag() == ExactReal::Tag::Rat32);
+        REQUIRE(a.getTag() == ExactReal::Tag::Rat32Pos);
         a += b;
-        REQUIRE(a.getTag() == ExactReal::Tag::Rat32);
+        REQUIRE(a.getTag() == ExactReal::Tag::Rat32Pos);
         REQUIRE(a.memoise(pool) == Rational::getStaticMemoisedPositive(5, 6));
 
-        // Rat32 + Rat32 -> 1 (delayed normalisation: isOne() is true immediately, reduce() demotes to Int32)
+        // Rat32 + Rat32 -> 1 (delayed normalisation: isOne() is true immediately, reduce() demotes to Int32Pos)
         a += ExactReal::fromRational(1, 6);
         REQUIRE(a.isOne());
         REQUIRE(a.isInteger());
         a.reduce();
-        REQUIRE(a.getTag() == ExactReal::Tag::Int32);
+        REQUIRE(a.getTag() == ExactReal::Tag::Int32Pos);
         REQUIRE(a.isOne());
 
         // Rat32 + Int32 (coprime fast path)
         ExactReal c = ExactReal::fromRational(2, 5);
         c += ExactReal(3);
-        REQUIRE(c.getTag() == ExactReal::Tag::Rat32);
+        REQUIRE(c.getTag() == ExactReal::Tag::Rat32Pos);
         REQUIRE(c.memoise(pool) == Rational::getStaticMemoisedPositive(17, 5));
 
         // Rat32 boundary: (2^31 - 1)/(2^31 - 2) + (2^31 - 1)/(2^31 - 3)
         constexpr int32_t m = INT32_MAX;
         ExactReal r1 = ExactReal::fromRational(m, static_cast<uint64_t>(m - 1));
         ExactReal r2 = ExactReal::fromRational(m, static_cast<uint64_t>(m - 2));
-        REQUIRE(r1.getTag() == ExactReal::Tag::Rat32);
-        REQUIRE(r2.getTag() == ExactReal::Tag::Rat32);
+        REQUIRE(r1.getTag() == ExactReal::Tag::Rat32Pos);
+        REQUIRE(r2.getTag() == ExactReal::Tag::Rat32Pos);
         r1 += r2;
-        REQUIRE(r1.getTag() == ExactReal::Tag::Rat64);
+        REQUIRE(r1.getTag() == ExactReal::Tag::Rat64Pos);
         // Verify exactness against GMP
         mpq_t q1, q2;
         mpq_init(q1); mpq_init(q2);
@@ -229,12 +229,12 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
         eq32_int += ExactReal::fromRational(7, 6);
         REQUIRE(eq32_int.memoise(pool) == Integer::getStaticMemoisedPositive(2));
 
-        ExactReal eq32_wide = ExactReal::fromRational(INT32_MAX - 1, INT32_MAX);
-        eq32_wide += ExactReal::fromRational(INT32_MAX - 1, INT32_MAX);
-        REQUIRE(eq32_wide.getTag() == ExactReal::Tag::Rat64);
+        ExactReal eq32_wide = ExactReal::fromRational(static_cast<int64_t>(UINT32_MAX - 1), UINT32_MAX);
+        eq32_wide += ExactReal::fromRational(static_cast<int64_t>(UINT32_MAX - 1), UINT32_MAX);
+        REQUIRE(eq32_wide.getTag() == ExactReal::Tag::Rat64Pos);
         REQUIRE(eq32_wide.memoise(pool) ==
                 Rational::memoiseRationalPositiveAlreadyReduced(
-                    NativeRational(2ULL * (INT32_MAX - 1), INT32_MAX), pool));
+                    NativeRational(2ULL * (UINT32_MAX - 1), UINT32_MAX), pool));
 
         // Rat32 shared-factor g > 1 where |new_num| > UINT32_MAX
         // d1 = 2 * 1000003 = 2000006, d2 = 2 * 1000033 = 2000066 (g = 2)
@@ -248,26 +248,20 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
         REQUIRE(sh32.memoise(pool) == Rational::memoiseRatWithCopy(*q_a, pool));
         mpq_clear(q_a); mpq_clear(q_b);
 
-        // Rat64 equal denominator: same-sign sum > INT64_MAX reducing by 2 vs promoting to BigRat
+        // Rat64 equal denominator: same-sign sum > UINT64_MAX promoting to BigRat
         constexpr uint64_t prime_den64 = 4294967291ULL;  // 2^32 - 5 (prime)
-        constexpr uint64_t big_den = 2ULL * prime_den64;
-        ExactReal eq64 = ExactReal::fromRational(INT64_MAX - 2, big_den);
-        eq64 += ExactReal::fromRational(INT64_MAX - 4, big_den);
-        REQUIRE(eq64.getTag() == ExactReal::Tag::Rat64);
-        REQUIRE(eq64.memoise(pool) ==
-                Rational::memoiseRationalPositiveAlreadyReduced(
-                    NativeRational(static_cast<uint64_t>(INT64_MAX - 3), prime_den64), pool));
-
-        ExactReal eq64_big = ExactReal::fromRational(INT64_MAX - 1, prime_den64);
-        eq64_big += ExactReal::fromRational(INT64_MAX - 2, prime_den64);
-        REQUIRE(eq64_big.getTag() == ExactReal::Tag::BigRat);
-        (void)eq64_big.memoise(pool);
+        ExactReal eq64 = ExactReal::fromNode(
+            Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(UINT64_MAX - 1, prime_den64), pool));
+        eq64 += ExactReal::fromNode(
+            Rational::memoiseRationalPositiveAlreadyReduced(NativeRational(UINT64_MAX - 2, prime_den64), pool));
+        REQUIRE(eq64.getTag() == ExactReal::Tag::BigRat);
+        (void)eq64.memoise(pool);
 
         // Rat64 shared-factor g > 1
         ExactReal sh64_a = ExactReal::fromRational(1, 6000000002ULL);  // 2 * 3000000001
         ExactReal sh64_b = ExactReal::fromRational(1, 6000000038ULL);  // 2 * 3000000019
         sh64_a += sh64_b;
-        REQUIRE(sh64_a.getTag() == ExactReal::Tag::Rat64);
+        REQUIRE(sh64_a.getTag() == ExactReal::Tag::Rat64Pos);
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }
