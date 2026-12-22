@@ -85,76 +85,55 @@ struct FlintPolyState {
     std::vector<ulong> exp;
     bool abort = false;
 
-    size_t registerVar(const Metadata& base, uint64_t num, uint64_t den, bool neg, NodePool& pool) {
-        auto& scratch = pool.scratchSpace();
-        uint32_t& slot = scratch[base.index].link;
-        if(slot == 0){
+    size_t findVar(const Metadata& base) const noexcept {
+        for(size_t i = 0; i < vars.size(); ++i)
+            if(vars[i].base == &base) return i;
+        return vars.size();
+    }
+
+    size_t registerVar(const Metadata& base, uint64_t num, uint64_t den, bool neg) {
+        const size_t idx = findVar(base);
+        if(idx == vars.size()){
             vars.push_back(PolyVar{&base, den, neg ? num : 0});
-            slot = static_cast<uint32_t>(vars.size());
-        }else{
-            PolyVar& v = vars[slot - 1];
-            const uint64_t next_lcm = std::lcm(v.lcm, den);
-            if(next_lcm > kMaxPolyExp){
-                abort = true;
-                return 0;
-            }
-            if(next_lcm != v.lcm){
-                v.bias *= (next_lcm / v.lcm);
-                v.lcm = next_lcm;
-            }
-            if(neg){
-                const uint64_t needed = num * (v.lcm / den);
-                if(needed > v.bias) v.bias = needed;
-            }
+            return idx;
         }
-        return static_cast<size_t>(slot - 1);
+        PolyVar& v = vars[idx];
+        const uint64_t next_lcm = std::lcm(v.lcm, den);
+        if(next_lcm > kMaxPolyExp){
+            abort = true;
+            return 0;
+        }
+        if(next_lcm != v.lcm){
+            v.bias *= (next_lcm / v.lcm);
+            v.lcm = next_lcm;
+        }
+        if(neg){
+            const uint64_t needed = num * (v.lcm / den);
+            if(needed > v.bias) v.bias = needed;
+        }
+        return idx;
     }
 
     /// Reorder `vars` so roots-of-addition (`lcm >= 2 && base->type == TypeScalarAdd`)
     /// come last, ensuring `ORD_LEX` puts inner variables ahead of radical variables.
-    void sortRootsLast(NodePool& pool) {
+    void sortRootsLast() {
         std::stable_partition(vars.begin(), vars.end(), [](const PolyVar& v) {
             return !(v.lcm >= 2 && v.base->type == TypeScalarAdd);
         });
-        auto& scratch = pool.scratchSpace();
-        for(size_t i = 0; i < vars.size(); ++i)
-            scratch[vars[i].base->index].link = static_cast<uint32_t>(i + 1);
     }
 
-    size_t lookupVar(const Metadata& base, NodePool& pool) const NOEXCEPT_IN_RELEASE {
-        const uint32_t slot = pool.scratchSpace()[base.index].link;
-        ASSERT(slot > 0 && slot <= vars.size());
-        return static_cast<size_t>(slot - 1);
+    size_t lookupVar(const Metadata& base) const NOEXCEPT_IN_RELEASE {
+        const size_t idx = findVar(base);
+        ASSERT(idx < vars.size());
+        return idx;
     }
 };
-
-void resetScratchForExpr(const Metadata& expr, NodeStack& stack, NodePool& pool) {
-    auto visitFactor = [&](const Metadata& f) {
-        if(isExactNumber(f.type)) return;
-        const FactorDecomp d = decomposeFactor(f, stack, pool);
-        pool.scratchSpace()[d.base->index].link = 0;
-    };
-    auto visitTerm = [&](const Metadata& term) {
-        if(isExactNumber(term.type)) return;
-        if(term.type == TypeScalarMul){
-            for(const Metadata* f : NaryNode::downcast(term).kids()) visitFactor(*f);
-        }else{
-            visitFactor(term);
-        }
-    };
-
-    if(expr.type == TypeScalarAdd){
-        for(const Metadata* term : NaryNode::downcast(expr).kids()) visitTerm(*term);
-    }else{
-        visitTerm(expr);
-    }
-}
 
 void collectVarsFromExpr(const Metadata& expr, FlintPolyState& state, NodeStack& stack, NodePool& pool) {
     auto visitFactor = [&](const Metadata& f) {
         if(state.abort || isExactNumber(f.type)) return;
         const FactorDecomp d = decomposeFactor(f, stack, pool);
-        state.registerVar(*d.base, d.exp_num, d.exp_den, d.neg, pool);
+        state.registerVar(*d.base, d.exp_num, d.exp_den, d.neg);
     };
     auto visitTerm = [&](const Metadata& term) {
         if(state.abort || isExactNumber(term.type)) return;
@@ -244,7 +223,7 @@ void populateFlintPoly(
                     setFmpqFromNode(coeff, *f);
                 }else{
                     const FactorDecomp d = decomposeFactor(*f, stack, pool);
-                    const size_t var_id = state.lookupVar(*d.base, pool);
+                    const size_t var_id = state.lookupVar(*d.base);
                     const ulong step = static_cast<ulong>(d.exp_num * (state.vars[var_id].lcm / d.exp_den));
                     if(d.neg){
                         ASSERT(state.exp[var_id] >= step);
@@ -257,7 +236,7 @@ void populateFlintPoly(
         }else{
             fmpq_one(coeff);
             const FactorDecomp d = decomposeFactor(term, stack, pool);
-            const size_t var_id = state.lookupVar(*d.base, pool);
+            const size_t var_id = state.lookupVar(*d.base);
             const ulong step = static_cast<ulong>(d.exp_num * (state.vars[var_id].lcm / d.exp_den));
             if(d.neg){
                 ASSERT(state.exp[var_id] >= step);
@@ -482,17 +461,14 @@ bool buildRootRelationPoly(
     if(u.lcm < 2 || u.bias != 0 || u.base->type != TypeScalarAdd) return false;
 
     const NaryNode& add = NaryNode::downcast(*u.base);
-    auto& scratch = pool.scratchSpace();
 
     // Verify all inner factors are already registered in `state.vars` before `u_idx`.
     auto checkFactor = [&](const Metadata& f) -> bool {
         if(isExactNumber(f.type)) return true;
         const FactorDecomp d = decomposeFactor(f, stack, pool);
         if(d.neg || d.exp_den != 1) return false;
-        const uint32_t slot = scratch[d.base->index].link;
-        if(slot == 0 || slot > state.vars.size()) return false;
-        const size_t vid = static_cast<size_t>(slot - 1);
-        return vid < u_idx && state.vars[vid].base == d.base && state.vars[vid].lcm == 1 && state.vars[vid].bias == 0;
+        const size_t vid = state.findVar(*d.base);
+        return vid < u_idx && state.vars[vid].lcm == 1 && state.vars[vid].bias == 0;
     };
 
     for(const Metadata* term : add.kids()){
@@ -520,13 +496,13 @@ bool buildRootRelationPoly(
                     setFmpqFromNode(coeff, *f);
                 }else{
                     const FactorDecomp d = decomposeFactor(*f, stack, pool);
-                    state.exp[state.lookupVar(*d.base, pool)] += static_cast<ulong>(d.exp_num);
+                    state.exp[state.lookupVar(*d.base)] += static_cast<ulong>(d.exp_num);
                 }
             }
         }else{
             fmpq_one(coeff);
             const FactorDecomp d = decomposeFactor(*term, stack, pool);
-            state.exp[state.lookupVar(*d.base, pool)] += static_cast<ulong>(d.exp_num);
+            state.exp[state.lookupVar(*d.base)] += static_cast<ulong>(d.exp_num);
         }
         fmpq_mpoly_push_term_fmpq_ui(rel, coeff, state.exp.data(), ctx);
     }
@@ -573,9 +549,6 @@ bool reducePolyModRoots(
 std::pair<const Metadata*, const Metadata*> attemptPolynomialFractionReduction(
     const Metadata& num, const Metadata& den, NodeStack& stack, NodePool& pool) {
     FlintPolyState state;
-
-    resetScratchForExpr(num, stack, pool);
-    resetScratchForExpr(den, stack, pool);
     collectVarsFromExpr(num, state, stack, pool);
     collectVarsFromExpr(den, state, stack, pool);
 
@@ -614,7 +587,7 @@ std::pair<const Metadata*, const Metadata*> attemptPolynomialFractionReduction(
         return result;
     }
 
-    state.sortRootsLast(pool);
+    state.sortRootsLast();
 
     state.exp.resize(state.vars.size());
     fmpq_mpoly_ctx_t ctx;
@@ -754,7 +727,6 @@ const Metadata* attemptPolynomialRoot(
     if(n < 2 || n > static_cast<uint64_t>(std::numeric_limits<slong>::max())) return nullptr;
 
     FlintPolyState state;
-    resetScratchForExpr(node, stack, pool);
     collectVarsFromExpr(node, state, stack, pool);
     if(state.abort || state.vars.empty()) return nullptr;
 
@@ -847,7 +819,7 @@ const Metadata* attemptPolynomialRoot(
         return result;
     }
 
-    state.sortRootsLast(pool);
+    state.sortRootsLast();
 
     state.exp.resize(state.vars.size());
     fmpq_mpoly_ctx_t ctx;
