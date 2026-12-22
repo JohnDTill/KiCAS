@@ -1,6 +1,7 @@
 #include "ki_cas_polynomial_flint.h"
 
 #include "ki_cas_big_num_wrapper.h"
+#include "ki_cas_exponential.h"
 #include "ki_cas_node_binary.h"
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_nary.h"
@@ -926,6 +927,219 @@ const Metadata* attemptPolynomialRoot(
             result = &scalarMul(mul_frame, stack, pool);
         }
     }
+
+    fmpq_mpoly_clear(poly, ctx);
+    fmpq_mpoly_ctx_clear(ctx);
+    return result;
+}
+
+const Metadata* attemptPolynomialFactorForLn(
+    const Metadata& node, NodeStack& stack, NodePool& pool) {
+    ASSERT(node.type == TypeScalarAdd);
+
+    FlintPolyState state;
+    collectVarsFromExpr(node, state, stack, pool);
+    if(state.abort || state.vars.empty()) return nullptr;
+
+    // Fast univariate path via FLINT `fmpq_poly` / `fmpz_poly_factor`.
+    if(state.vars.size() == 1){
+        fmpq_poly_t poly;
+        fmpq_poly_init(poly);
+        if(!populateFmpqPoly(poly, node, state.vars[0], stack, pool)){
+            fmpq_poly_clear(poly);
+            return nullptr;
+        }
+
+        fmpz_poly_t zpoly;
+        fmpz_poly_init(zpoly);
+        fmpz_t zden;
+        fmpz_init(zden);
+        fmpq_poly_get_numerator(zpoly, poly);
+        fmpq_poly_get_denominator(zden, poly);
+        fmpq_poly_clear(poly);
+
+        fmpz_poly_factor_t fac;
+        fmpz_poly_factor_init(fac);
+        fmpz_poly_factor(fac, zpoly);
+
+        fmpq_t constant, abs_const;
+        fmpq_init(constant);
+        fmpq_init(abs_const);
+        fmpq_set_fmpz_frac(constant, &fac->c, zden);
+        fmpq_abs(abs_const, constant);
+
+        const bool neg_const = (fmpq_sgn(constant) < 0);
+        slong negate_idx = -1;
+        if(neg_const){
+            for(slong i = 0; i < fac->num; ++i){
+                if((fac->exp[i] & 1) == 0) continue;
+                if(negate_idx < 0) negate_idx = i;
+                const fmpz* c0 = fmpz_poly_get_coeff_ptr(&fac->p[i], 0);
+                if(c0 && fmpz_sgn(c0) < 0){
+                    negate_idx = i;
+                    break;
+                }
+            }
+        }
+
+        const bool can_factor_real = (!neg_const || negate_idx >= 0);
+        const bool nontrivial = can_factor_real && (
+            !fmpq_is_one(abs_const) ||
+            fac->num > 1 ||
+            (fac->num == 1 && fac->exp[0] > 1));
+
+        const Metadata* result = nullptr;
+        if(nontrivial){
+            if(fac->num == 1 && fac->exp[0] == 1 && !fmpq_is_one(abs_const)){
+                const Metadata& c_node = nodeFromFmpq(abs_const, pool);
+                const Metadata& scaled = scalarDiv(node, c_node, stack, pool);
+                result = &scalarAdd(scalarLn(c_node, stack, pool), scalarLn(scaled, stack, pool), stack, pool);
+            }else{
+                const Metadata& var_node = buildSingleVarNode(state.vars[0], stack, pool);
+                auto sum_frame = stack.frame();
+
+                if(!fmpq_is_one(abs_const))
+                    sum_frame.push(scalarLn(nodeFromFmpq(abs_const, pool), stack, pool));
+
+                for(slong i = 0; i < fac->num; ++i){
+                    if(i == negate_idx)
+                        fmpz_poly_neg(&fac->p[i], &fac->p[i]);
+                    const Metadata& f_node = nodeFromFmpzPoly(&fac->p[i], var_node, stack, pool);
+                    const Metadata& ln_f = scalarLn(f_node, stack, pool);
+                    if(fac->exp[i] == 1){
+                        sum_frame.push(ln_f);
+                    }else{
+                        sum_frame.push(scalarMul(
+                            Integer::memoiseIntPositive(static_cast<uint64_t>(fac->exp[i]), pool),
+                            ln_f, stack, pool));
+                    }
+                }
+
+                const PolyVar& v = state.vars[0];
+                if(v.bias != 0){
+                    const Metadata& coeff = Rational::memoiseRationalNegative(NativeRational(v.bias, v.lcm), pool);
+                    sum_frame.push(scalarMul(coeff, scalarLn(*v.base, stack, pool), stack, pool));
+                }
+
+                result = &scalarAdd(sum_frame, stack, pool);
+            }
+        }
+
+        fmpq_clear(constant);
+        fmpq_clear(abs_const);
+        fmpz_poly_factor_clear(fac);
+        fmpz_poly_clear(zpoly);
+        fmpz_clear(zden);
+        return result;
+    }
+
+    state.sortRootsLast();
+
+    state.exp.resize(state.vars.size());
+    fmpq_mpoly_ctx_t ctx;
+    fmpq_mpoly_ctx_init(ctx, static_cast<slong>(state.vars.size()), ORD_LEX);
+
+    fmpq_mpoly_t poly;
+    fmpq_mpoly_init(poly, ctx);
+    populateFlintPoly(poly, ctx, node, state, stack, pool);
+
+    auto tryFactor = [&](const fmpq_mpoly_t p) -> const Metadata* {
+        fmpq_mpoly_factor_t factored;
+        fmpq_mpoly_factor_init(factored, ctx);
+        const Metadata* ans = nullptr;
+        if(fmpq_mpoly_factor(factored, p, ctx)){
+            const slong num_factors = fmpq_mpoly_factor_length(factored, ctx);
+            fmpq_t constant, abs_const;
+            fmpq_init(constant);
+            fmpq_init(abs_const);
+            fmpq_mpoly_factor_get_constant_fmpq(constant, factored, ctx);
+            fmpq_abs(abs_const, constant);
+
+            // FLINT pulls out a negative leading coefficient to make factors monic.
+            // Absorb -1 into an odd-exponent factor (preferring one with a negative constant term,
+            // e.g. turning (x - 1) into (1 - x)) so we never fabricate ln(-1) on real inputs.
+            const bool neg_const = (fmpq_sgn(constant) < 0);
+            slong negate_idx = -1;
+            if(neg_const){
+                fmpq_mpoly_t tmp_base;
+                fmpq_mpoly_init(tmp_base, ctx);
+                fmpq_t c0;
+                fmpq_init(c0);
+                std::fill(state.exp.begin(), state.exp.end(), ulong{0});
+                for(slong i = 0; i < num_factors; ++i){
+                    if((fmpq_mpoly_factor_get_exp_si(factored, i, ctx) & 1) == 0) continue;
+                    if(negate_idx < 0) negate_idx = i;
+                    fmpq_mpoly_factor_get_base(tmp_base, factored, i, ctx);
+                    fmpq_mpoly_get_coeff_fmpq_ui(c0, tmp_base, state.exp.data(), ctx);
+                    if(fmpq_sgn(c0) < 0){
+                        negate_idx = i;
+                        break;
+                    }
+                }
+                fmpq_clear(c0);
+                fmpq_mpoly_clear(tmp_base, ctx);
+            }
+
+            const bool can_factor_real = (!neg_const || negate_idx >= 0);
+            const bool nontrivial = can_factor_real && (
+                !fmpq_is_one(abs_const) ||
+                num_factors > 1 ||
+                (num_factors == 1 && fmpq_mpoly_factor_get_exp_si(factored, 0, ctx) > 1));
+
+            if(nontrivial){
+                // If the only non-trivial factor is a positive rational constant, divide it out directly
+                // without applying any negative-exponent bias shift (preserves symmetry e.g. e^x + e^-x).
+                if(num_factors == 1 && fmpq_mpoly_factor_get_exp_si(factored, 0, ctx) == 1 && !fmpq_is_one(abs_const)){
+                    const Metadata& c_node = nodeFromFmpq(abs_const, pool);
+                    const Metadata& scaled = scalarDiv(node, c_node, stack, pool);
+                    ans = &scalarAdd(scalarLn(c_node, stack, pool), scalarLn(scaled, stack, pool), stack, pool);
+                }else{
+                    const auto var_nodes = buildVarNodes(state, stack, pool);
+                    auto sum_frame = stack.frame();
+
+                    if(!fmpq_is_one(abs_const))
+                        sum_frame.push(scalarLn(nodeFromFmpq(abs_const, pool), stack, pool));
+
+                    fmpq_mpoly_t factor_base;
+                    fmpq_mpoly_init(factor_base, ctx);
+                    for(slong i = 0; i < num_factors; ++i){
+                        const slong exp = fmpq_mpoly_factor_get_exp_si(factored, i, ctx);
+                        fmpq_mpoly_factor_get_base(factor_base, factored, i, ctx);
+                        if(i == negate_idx)
+                            fmpq_mpoly_neg(factor_base, factor_base, ctx);
+                        const Metadata& f_node = nodeFromFlintPoly(
+                            factor_base, ctx, std::span<const Metadata* const>(var_nodes.data(), var_nodes.size()),
+                            state.exp, stack, pool);
+                        const Metadata& ln_f = scalarLn(f_node, stack, pool);
+                        if(exp == 1){
+                            sum_frame.push(ln_f);
+                        }else{
+                            sum_frame.push(scalarMul(
+                                Integer::memoiseIntPositive(static_cast<uint64_t>(exp), pool),
+                                ln_f, stack, pool));
+                        }
+                    }
+                    fmpq_mpoly_clear(factor_base, ctx);
+
+                    for(const PolyVar& v : state.vars){
+                        if(v.bias == 0) continue;
+                        const Metadata& coeff = Rational::memoiseRationalNegative(NativeRational(v.bias, v.lcm), pool);
+                        sum_frame.push(scalarMul(coeff, scalarLn(*v.base, stack, pool), stack, pool));
+                    }
+
+                    ans = &scalarAdd(sum_frame, stack, pool);
+                }
+            }
+            fmpq_clear(constant);
+            fmpq_clear(abs_const);
+        }
+        fmpq_mpoly_factor_clear(factored, ctx);
+        return ans;
+    };
+
+    const Metadata* result = tryFactor(poly);
+    if(!result && reducePolyModRoots(poly, ctx, state, stack, pool))
+        result = tryFactor(poly);
 
     fmpq_mpoly_clear(poly, ctx);
     fmpq_mpoly_ctx_clear(ctx);

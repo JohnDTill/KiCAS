@@ -23,6 +23,12 @@ std::pair<const Metadata*, const Metadata*> attemptPolynomialFractionReduction(
 const Metadata* attemptPolynomialRoot(
     const Metadata& node, uint64_t n, NodeStack& stack, NodePool& pool);
 
+/// Attempt to factor an `ADD` node via FLINT `fmpq_mpoly_factor` for logarithm expansion:
+/// `ln(c * ∏ f_i^{e_i}) = ln(c) + ∑ e_i * ln(f_i)`.
+/// Returns `nullptr` if `node` is irreducible with unit constant (no factoring occurred).
+const Metadata* attemptPolynomialFactorForLn(
+    const Metadata& node, NodeStack& stack, NodePool& pool);
+
 }  // namespace Node
 
 }  // namespace KiCAS2

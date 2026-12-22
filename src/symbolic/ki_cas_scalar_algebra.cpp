@@ -1237,6 +1237,94 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
         return Float::memoiseFloat(std::pow(b, e), pool);
     }
 
+    // Exponential/logarithm cancellations when base is Euler's number `e`:
+    //   e^(float) = exp(float),  e^(ln(u)) = u,  e^(y * ln(u)) = u^y,  e^(a + b) splits out simplifying terms.
+    if(&base == &E){
+        if(exp.type == TypeFloat)
+            return Float::memoiseFloat(std::exp(FloatNode::downcast(exp).payload), pool);
+        if(exp.type == TypeLn)
+            return UnaryNode::getChild(exp);
+
+        if(exp.type == TypeScalarMul){
+            // Pick the TypeLn factor with smallest Metadata::index for deterministic canonicalisation
+            // (e.g. e^(ln(x)*ln(y)) is invariant to unordered TypeScalarMul child order).
+            const NaryNode& mul = NaryNode::downcast(exp);
+            size_t best_ln = mul.nargs;
+            for(size_t i = 0; i < mul.nargs; ++i){
+                if(mul.args[i]->type == TypeLn){
+                    if(best_ln == mul.nargs || mul.args[i]->index < mul.args[best_ln]->index)
+                        best_ln = i;
+                }
+            }
+            if(best_ln < mul.nargs){
+                const Metadata& u = UnaryNode::getChild(*mul.args[best_ln]);
+                const Metadata* rest;
+                if(mul.nargs == 2){
+                    rest = mul.args[1 - best_ln];
+                }else{
+                    auto rest_frame = stack.frame();
+                    for(size_t j = 0; j < mul.nargs; ++j)
+                        if(j != best_ln) rest_frame.push(*mul.args[j]);
+                    rest = &scalarMul(rest_frame, stack, pool);
+                }
+                return scalarPow(u, *rest, stack, pool);
+            }
+        }
+
+        if(exp.type == TypeScalarAdd){
+            const NaryNode& add = NaryNode::downcast(exp);
+            auto trySimplifyTerm = [&](const Metadata& term) -> const Metadata* {
+                if(term.type == TypeLn) return &UnaryNode::getChild(term);
+                if(term.type == TypeScalarMul){
+                    const NaryNode& m = NaryNode::downcast(term);
+                    for(size_t i = 0; i < m.nargs; ++i){
+                        if(m.args[i]->type == TypeLn)
+                            return &scalarPow(E, term, stack, pool);
+                    }
+                }
+                return nullptr;
+            };
+
+            bool any_simplified = false;
+            for(const Metadata* term : add.kids()){
+                if(term->type == TypeLn){ any_simplified = true; break; }
+                if(term->type == TypeScalarMul){
+                    for(const Metadata* f : NaryNode::downcast(*term).kids()){
+                        if(f->type == TypeLn){ any_simplified = true; break; }
+                    }
+                    if(any_simplified) break;
+                }
+            }
+            if(any_simplified){
+                constexpr size_t kInlineCap = 16;
+                std::array<const Metadata*, kInlineCap> small_simp;
+                std::vector<const Metadata*> big_simp;
+                const Metadata** simp_ptr = small_simp.data();
+                if(add.nargs > kInlineCap) [[unlikely]] {
+                    big_simp.resize(add.nargs);
+                    simp_ptr = big_simp.data();
+                }
+                size_t num_simp = 0;
+                const Metadata* rem_sum;
+                {
+                    auto rem_frame = stack.frame();
+                    for(const Metadata* term : add.kids()){
+                        if(const Metadata* simp = trySimplifyTerm(*term))
+                            simp_ptr[num_simp++] = simp;
+                        else
+                            rem_frame.push(*term);
+                    }
+                    rem_sum = (rem_frame.size() == 0) ? &zero : &scalarAdd(rem_frame, stack, pool);
+                }
+                auto prod_frame = stack.frame();
+                for(size_t i = 0; i < num_simp; ++i) prod_frame.push(*simp_ptr[i]);
+                if(rem_sum != &zero)
+                    prod_frame.push(scalarPow(E, *rem_sum, stack, pool));
+                return scalarMul(prod_frame, stack, pool);
+            }
+        }
+    }
+
     // Power of a power: (x^a)^b ⇒ x^(a*b)
     // NOTE (soundness): branch-free algebraic rule (e.g. (x^2)^(1/2) -> x rather than |x|);
     // EVENTUALLY tighten for even roots / negative bases once `abs`/`sgn` assumptions are wired in.
