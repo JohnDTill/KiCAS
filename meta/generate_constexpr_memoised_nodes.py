@@ -1,6 +1,7 @@
 """Generate nodes statically to bypass dynamic memoisation of common values."""
 
 from codegen_task import NodeRegistry, write_if_changed
+from gen_compound import generate_compound
 from gen_numbers import generate_integers, generate_rationals
 from gen_operators import (
     generate_binary,
@@ -18,6 +19,7 @@ def main() -> None:
     generate_constants(node_types, registry)
     generate_integers(registry)
     generate_rationals(registry)
+    generate_compound(registry)
     generate_unary(node_types)
     generate_binary(node_types)
     generate_nary(node_types)

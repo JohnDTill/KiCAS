@@ -2,6 +2,7 @@
 
 #include "ki_cas_node_binary.h"
 #include "ki_cas_node_pool.h"
+#include "ki_cas_static_compound_nodes.h"
 
 #include "ki_cas_node_integers.h"
 
@@ -30,6 +31,39 @@ TEST_CASE( "Binary - memoise" ) {
     REQUIRE(&Binary::memoiseBinary<TypeScalarPower>(_3, _2, pool) == &node2);
 
     REQUIRE(&node != &node2);
+}
+
+TEST_CASE( "Binary - static pre-memoised nodes" ) {
+    NodePool pool;
+    const uint32_t initial_nodes = pool.num_nodes;
+
+    auto verifyAll = [&]() {
+        for(const BinaryNode* node : kStaticBinaryNodes){
+            const BinaryNode* found = nullptr;
+            switch(node->metadata.type){
+                case TypeScalarPower:
+                    found = &Binary::memoiseBinary<TypeScalarPower>(*node->lhs, *node->rhs, pool);
+                    break;
+                default:
+                    FAIL("Unhandled static binary node type in test");
+            }
+            REQUIRE(found == node);
+        }
+    };
+
+    // Hit the read-only constexpr table with zero dynamic allocations
+    verifyAll();
+    REQUIRE(pool.num_nodes == initial_nodes);
+
+    // Trigger copy-on-write and a subsequent rehash past the static table capacity
+    for(uint32_t i = 2; i < 40; ++i){
+        const Metadata& base = Integer::getStaticMemoisedPositive(i);
+        const Metadata& exp = Integer::getStaticMemoisedPositive(i + 1);
+        Binary::memoiseBinary<TypeScalarPower>(base, exp, pool);
+    }
+
+    // Every static node must still resolve to its exact canonical pointer after growth
+    verifyAll();
 }
 
 #ifndef NDEBUG

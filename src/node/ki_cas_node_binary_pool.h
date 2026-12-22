@@ -3,7 +3,10 @@
 
 #include "ki_cas_node_binary.h"
 #include "ki_cas_node_set.h"
+#include "ki_cas_static_compound_nodes.h"
 #include "ki_cas_test_hooks.h"
+
+#include <array>
 
 namespace KiCAS2 {
 
@@ -21,7 +24,7 @@ struct BinaryNodeKey {
 };
 
 struct BinaryHash {
-    static size_t hashParts(Type type, const Metadata& lhs, const Metadata& rhs) noexcept {
+    static constexpr size_t hashParts(Type type, const Metadata& lhs, const Metadata& rhs) noexcept {
         return hashU64((static_cast<uint64_t>(lhs.index) << 32) | rhs.index) ^ type;
     }
 
@@ -44,9 +47,32 @@ struct BinaryEquality {
     }
 };
 
+using BinaryNodeSet = NodeSet<BinaryNode, BinaryHash, BinaryEquality>;
+
+template<size_t Cap, size_t K>
+consteval std::array<BinaryNodeSet::Slot, Cap> buildStaticBinaryTable(
+    const std::array<const BinaryNode*, K>& nodes) {
+    static_assert((Cap & (Cap - 1)) == 0, "Static table capacity must be a power of 2");
+    static_assert(K < Cap - (Cap >> 2), "Static table load factor too high");
+    std::array<BinaryNodeSet::Slot, Cap> table{};
+    constexpr size_t mask = Cap - 1;
+    for(const BinaryNode* node : nodes){
+        const size_t h = BinaryHash::hashParts(node->metadata.type, *node->lhs, *node->rhs);
+        size_t i = h & mask;
+        while(table[i] != nullptr) i = (i + 1) & mask;
+        table[i] = node;
+    }
+    return table;
+}
+
+inline constexpr auto kStaticBinaryTable = buildStaticBinaryTable<16>(kStaticBinaryNodes);
+
 /// Memory management specifically for binary nodes, to be included in wider pool
 struct NodePoolBinaryManager {
-    NodeSet<BinaryNode, BinaryHash, BinaryEquality> memoised;
+    BinaryNodeSet memoised{BinaryNodeSet::StaticTableView{
+        kStaticBinaryTable.data(),
+        kStaticBinaryNodes.size(),
+        kStaticBinaryTable.size() - 1}};
 };
 
 }  // namespace Node

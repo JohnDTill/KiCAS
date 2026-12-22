@@ -4,8 +4,10 @@
 #include "ki_cas_node_nary.h"
 #include "ki_cas_node_scratch_space.h"
 #include "ki_cas_node_set.h"
+#include "ki_cas_static_compound_nodes.h"
 #include "ki_cas_test_hooks.h"
 
+#include <array>
 #include <bit>
 #include <span>
 
@@ -61,12 +63,16 @@ struct NaryEqualityOrdered {
 };
 
 struct NaryHashUnordered {
-    size_t operator()(NaryNodeKey a) const NOEXCEPT_IN_RELEASE {
-        ASSERT(isNaryUnordered(a.type));
-        size_t hash = hashU64(a.type);
-        for(auto child : a.kids)
+    static size_t hashParts(Type type, std::span<const Metadata* const> kids) noexcept {
+        size_t hash = hashU64(type);
+        for(auto child : kids)
             hash += hashPtr(child);
         return hash;
+    }
+
+    size_t operator()(NaryNodeKey a) const NOEXCEPT_IN_RELEASE {
+        ASSERT(isNaryUnordered(a.type));
+        return hashParts(a.type, a.kids);
     }
 
     size_t operator()(const NaryNode* a) const NOEXCEPT_IN_RELEASE {
@@ -110,17 +116,46 @@ struct NaryEqualityUnorderedNonunique {
 };
 #endif
 
+using NaryUnorderedSet = NodeSet<NaryNode, NaryHashUnordered, NaryEqualityUnordered, true, Metadata>;
+
+template<size_t Cap, size_t K>
+inline std::array<NaryUnorderedSet::Slot, Cap> buildStaticNaryUnorderedTable(
+    const std::array<const StaticNaryNode<2>*, K>& nodes) noexcept {
+    static_assert((Cap & (Cap - 1)) == 0, "Static table capacity must be a power of 2");
+    static_assert(K < Cap - (Cap >> 2), "Static table load factor too high");
+    std::array<NaryUnorderedSet::Slot, Cap> table{};
+    constexpr size_t mask = Cap - 1;
+    for(const StaticNaryNode<2>* node : nodes){
+        const size_t h = NaryHashUnordered::hashParts(node->metadata.type, node->args);
+        size_t i = h & mask;
+        while(table[i].node != nullptr) i = (i + 1) & mask;
+        table[i] = NaryUnorderedSet::Slot{&node->metadata, h};
+    }
+    return table;
+}
+
+/// Built once per process (hashes use pointer addresses via hashPtr for zero-dereference hot-path hashing).
+/// Every NodePool attaches to this table in O(1) with zero hashing or heap allocation.
+inline const auto kStaticNaryUnorderedTable =
+    buildStaticNaryUnorderedTable<64>(kStaticNaryUnorderedNodes);
+
 /// Memory management specifically for n-ary nodes, to be included in wider pool
 struct NodePoolNaryManager {
     NodeSet<NaryNode, NaryHashOrdered, NaryEqualityOrdered, true> memoised_ordered;
-    NodeSet<NaryNode, NaryHashUnordered, NaryEqualityUnordered, true> memoised_unordered;
+    NaryUnorderedSet memoised_unordered;
 
     #ifdef SUPPORT_NONUNIQUE_UNSORTED
     NodeSet<NaryNode, NaryHashUnordered, NaryEqualityUnorderedNonunique, true> memoised_unordered_nonunique;
     #endif
 
     NodePoolNaryManager(NodeScratchBuffer& scratch, const uint32_t& num_nodes)
-        : memoised_unordered(NaryHashUnordered{}, NaryEqualityUnordered{scratch, num_nodes})
+        : memoised_unordered(
+              NaryUnorderedSet::StaticTableView{
+                  kStaticNaryUnorderedTable.data(),
+                  kStaticNaryUnorderedNodes.size(),
+                  kStaticNaryUnorderedTable.size() - 1},
+              NaryHashUnordered{},
+              NaryEqualityUnordered{scratch, num_nodes})
     #ifdef SUPPORT_NONUNIQUE_UNSORTED
         , memoised_unordered_nonunique(NaryHashUnordered{}, NaryEqualityUnorderedNonunique{scratch, num_nodes})
     #endif
