@@ -136,20 +136,6 @@ inline void mpqInitSetRat64(mpq_t rop, int64_t num, uint64_t den) {
 
 }  // namespace
 
-void ExactReal::setInt64(int64_t v) {
-    ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
-    if(v > INT32_MIN && v <= INT32_MAX){
-        s.i32 = static_cast<int32_t>(v);
-        tag = Tag::Int32;
-    }else if(v != INT64_MIN){
-        s.i64 = v;
-        tag = Tag::Int64;
-    }else{
-        mpzInitSetI64(&s.z, v);
-        tag = Tag::BigInt;
-    }
-}
-
 void ExactReal::setU64Signed(uint64_t mag, bool negative) {
     ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
     if(mag <= static_cast<uint64_t>(INT32_MAX)){
@@ -181,7 +167,7 @@ void ExactReal::setBigIntFromI64(int64_t v) {
     tag = Tag::BigInt;
 }
 
-void ExactReal::setRat64Reduced(int64_t num, uint64_t den) NOEXCEPT_IN_RELEASE {
+void ExactReal::setRat64Unreduced(int64_t num, uint64_t den) NOEXCEPT_IN_RELEASE {
     ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
     ASSERT(den >= 1);
     ASSERT(num != INT64_MIN);
@@ -230,7 +216,17 @@ void ExactReal::setRat64(int64_t num, uint64_t den) NOEXCEPT_IN_RELEASE {
             }
         }
     }
-    setRat64Reduced(num, den);
+    setRat64Unreduced(num, den);
+}
+
+void ExactReal::reduce() NOEXCEPT_IN_RELEASE {
+    if(tag == Tag::Rat32){
+        const Rat32Data r = s.r32;
+        setRat64(r.num, static_cast<uint64_t>(r.den));
+    }else if(tag == Tag::Rat64){
+        const Rat64Data r = s.r64;
+        setRat64(r.num, r.den);
+    }
 }
 
 void ExactReal::promoteToBigInt() {
@@ -275,12 +271,14 @@ void ExactReal::promoteToBigRat() {
             const Rat32Data r = s.r32;
             mpz_init_set_si(&s.q._mp_num, r.num);
             mpz_init_set_ui(&s.q._mp_den, static_cast<unsigned long>(r.den));
+            mpq_canonicalize(&s.q);
             tag = Tag::BigRat;
             break;
         }
         case Tag::Rat64: {
             const Rat64Data r = s.r64;
             mpqInitSetRat64(&s.q, r.num, r.den);
+            mpq_canonicalize(&s.q);
             tag = Tag::BigRat;
             break;
         }
@@ -328,7 +326,7 @@ ExactReal ExactReal::fromNode(const Node::Metadata& node) {
         case Node::TypeRatNativePos: {
             const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
             if(p.num <= static_cast<uint64_t>(INT64_MAX)){
-                r.setRat64Reduced(static_cast<int64_t>(p.num), p.den);
+                r.setRat64Unreduced(static_cast<int64_t>(p.num), p.den);
             }else{
                 mpz_init_set_u64(&r.s.q._mp_num, p.num);
                 mpz_init_set_u64(&r.s.q._mp_den, p.den);
@@ -339,7 +337,7 @@ ExactReal ExactReal::fromNode(const Node::Metadata& node) {
         case Node::TypeRatNativeNeg: {
             const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
             if(p.num <= static_cast<uint64_t>(INT64_MAX)){
-                r.setRat64Reduced(-static_cast<int64_t>(p.num), p.den);
+                r.setRat64Unreduced(-static_cast<int64_t>(p.num), p.den);
             }else{
                 mpzInitSetSignedU64(&r.s.q._mp_num, p.num, true);
                 mpz_init_set_u64(&r.s.q._mp_den, p.den);
@@ -380,21 +378,21 @@ void ExactReal::invert() {
             const bool neg = (v < 0);
             const uint32_t mag = absI32(v);
             if(mag == 1) return;
-            setRat64Reduced(neg ? -1 : 1, mag);
+            setRat64Unreduced(neg ? -1 : 1, mag);
             break;
         }
         case Tag::Int64: {
             const int64_t v = s.i64;
             const bool neg = (v < 0);
             const uint64_t mag = absI64(v);
-            setRat64Reduced(neg ? -1 : 1, mag);
+            setRat64Unreduced(neg ? -1 : 1, mag);
             break;
         }
         case Tag::Rat32: {
             const Rat32Data r = s.r32;
             const bool neg = (r.num < 0);
             const uint32_t mag = absI32(r.num);
-            setRat64Reduced(neg ? -static_cast<int64_t>(r.den) : static_cast<int64_t>(r.den), mag);
+            setRat64Unreduced(neg ? -static_cast<int64_t>(r.den) : static_cast<int64_t>(r.den), mag);
             break;
         }
         case Tag::Rat64: {
@@ -403,7 +401,7 @@ void ExactReal::invert() {
             const uint64_t num_mag = absI64(r.num);
             if(r.den <= static_cast<uint64_t>(INT64_MAX)){
                 const int64_t new_num = neg ? -static_cast<int64_t>(r.den) : static_cast<int64_t>(r.den);
-                setRat64Reduced(new_num, num_mag);
+                setRat64Unreduced(new_num, num_mag);
             }else{
                 promoteToBigRat();
                 mpq_inv(&s.q, &s.q);
@@ -453,9 +451,13 @@ void ExactReal::addI64(int64_t rhs) {
         case Tag::Rat32: {
             const Rat32Data r = s.r32;
             if(rhs > INT32_MIN && rhs <= INT32_MAX){
-                // Rat32 + Int32: n + rhs*d fits in int64_t and stays coprime with d (zero gcd!).
-                setRat64Reduced(static_cast<int64_t>(r.num) + rhs * static_cast<int64_t>(r.den),
-                                static_cast<uint64_t>(r.den));
+                const int64_t new_num = static_cast<int64_t>(r.num) + rhs * static_cast<int64_t>(r.den);
+                if(new_num > INT32_MIN && new_num <= INT32_MAX){
+                    if(new_num == 0) setInt32(0);
+                    else s.r32.num = static_cast<int32_t>(new_num);
+                }else{
+                    setRat64(new_num, static_cast<uint64_t>(r.den));
+                }
                 return;
             }
             s.r64 = Rat64Data{r.num, static_cast<uint64_t>(r.den)};
@@ -466,7 +468,7 @@ void ExactReal::addI64(int64_t rhs) {
             const Rat64Data r = s.r64;
             int64_t new_num;
             if(tryAddSignedProductsToI64(r.num, 1ULL, rhs, r.den, new_num)){
-                setRat64Reduced(new_num, r.den);
+                setRat64Unreduced(new_num, r.den);
                 return;
             }
             promoteToBigRat();
@@ -504,12 +506,15 @@ void ExactReal::addU64Signed(uint64_t mag, bool negative) {
 }
 
 void ExactReal::addRat32(int32_t num, int32_t den) {
-    ASSERT(num != 0 && num != INT32_MIN && den >= 2);
-    ASSERT(std::gcd(absI32(num), static_cast<uint32_t>(den)) == 1);
+    ASSERT(num != 0 && num != INT32_MIN && den >= 1);
     if(tag == Tag::Int32){
-        // Int32 + Rat32: fits in int64_t, stays coprime with den (zero gcd!).
-        setRat64Reduced(static_cast<int64_t>(s.i32) * static_cast<int64_t>(den) + static_cast<int64_t>(num),
-                        static_cast<uint64_t>(den));
+        const int64_t new_num = static_cast<int64_t>(s.i32) * static_cast<int64_t>(den) + static_cast<int64_t>(num);
+        if(new_num > INT32_MIN && new_num <= INT32_MAX){
+            if(new_num == 0) setInt32(0);
+            else { s.r32 = Rat32Data{static_cast<int32_t>(new_num), den}; tag = Tag::Rat32; }
+        }else{
+            setRat64(new_num, static_cast<uint64_t>(den));
+        }
         return;
     }
     if(tag == Tag::Rat32){
@@ -517,48 +522,31 @@ void ExactReal::addRat32(int32_t num, int32_t den) {
         if(a.den == den){
             const int64_t sum = static_cast<int64_t>(a.num) + static_cast<int64_t>(num);
             if(sum == 0){ setInt32(0); return; }
-            const bool neg = (sum < 0);
-            uint32_t mag = static_cast<uint32_t>(neg ? -sum : sum);
-            uint32_t d = static_cast<uint32_t>(den);
-            const uint32_t g = (mag == 1) ? 1U : std::gcd(mag, d);
-            if(g != 1){ mag /= g; d /= g; }
-            if(d == 1){ setU64Signed(mag, neg); return; }
-            const int64_t signed_num = neg ? -static_cast<int64_t>(mag) : static_cast<int64_t>(mag);
-            setRat64Reduced(signed_num, d);
+            if(sum > INT32_MIN && sum <= INT32_MAX) [[likely]] {
+                s.r32.num = static_cast<int32_t>(sum);
+                return;
+            }
+            setRat64(sum, static_cast<uint64_t>(den));
             return;
         }
 
-        // Knuth §4.5.1: for reduced n1/d1 + n2/d2 with g = gcd(d1, d2), gcd(N, D) == gcd(|N|, g).
-        const uint32_t ua_den = static_cast<uint32_t>(a.den);
-        const uint32_t ub_den = static_cast<uint32_t>(den);
-        const uint32_t g = std::gcd(ua_den, ub_den);
-        if(g == 1){
-            const int64_t new_num = static_cast<int64_t>(a.num) * static_cast<int64_t>(den)
-                                  + static_cast<int64_t>(num) * static_cast<int64_t>(a.den);
-            const uint64_t new_den = static_cast<uint64_t>(ua_den) * static_cast<uint64_t>(ub_den);
-            setRat64Reduced(new_num, new_den);
+        const int64_t new_num = static_cast<int64_t>(a.num) * static_cast<int64_t>(den)
+                              + static_cast<int64_t>(num) * static_cast<int64_t>(a.den);
+        if(new_num == 0){ setInt32(0); return; }
+        const uint64_t new_den = static_cast<uint64_t>(a.den) * static_cast<uint64_t>(den);
+        if(new_num > INT32_MIN && new_num <= INT32_MAX && new_den <= static_cast<uint64_t>(INT32_MAX)) [[likely]] {
+            s.r32 = Rat32Data{static_cast<int32_t>(new_num), static_cast<int32_t>(new_den)};
             return;
         }
-        const uint32_t a_den_g = ua_den / g;
-        const uint32_t b_den_g = ub_den / g;
-        int64_t new_num = static_cast<int64_t>(a.num) * static_cast<int64_t>(b_den_g)
-                        + static_cast<int64_t>(num) * static_cast<int64_t>(a_den_g);
-        if(new_num == 0){ setInt32(0); return; }
-        const uint64_t mag = absI64(new_num);
-        const uint32_t g2 = (mag <= std::numeric_limits<uint32_t>::max())
-            ? std::gcd(static_cast<uint32_t>(mag), g)
-            : std::gcd(static_cast<uint32_t>(mag % g), g);
-        if(g2 != 1) new_num /= static_cast<int64_t>(g2);
-        const uint64_t new_den = static_cast<uint64_t>(a_den_g) * static_cast<uint64_t>(ub_den / g2);
-        setRat64Reduced(new_num, new_den);
+        // Only reduce when crossing out of 32-bit tier.
+        setRat64(new_num, new_den);
         return;
     }
     addRat64(num, static_cast<uint64_t>(den));
 }
 
 void ExactReal::addRat64(int64_t num, uint64_t den) {
-    ASSERT(num != 0 && num != INT64_MIN && den >= 2);
-    ASSERT(std::gcd(absI64(num), den) == 1);
+    ASSERT(num != 0 && num != INT64_MIN && den >= 1);
     switch(tag){
         case Tag::Int32:
             s.i64 = s.i32;
@@ -568,7 +556,7 @@ void ExactReal::addRat64(int64_t num, uint64_t den) {
             const int64_t a = s.i64;
             int64_t new_num;
             if(tryAddSignedProductsToI64(a, den, num, 1ULL, new_num)){
-                setRat64Reduced(new_num, den);
+                setRat64Unreduced(new_num, den);
                 return;
             }
             promoteToBigRat();
@@ -582,10 +570,18 @@ void ExactReal::addRat64(int64_t num, uint64_t den) {
             const Rat64Data a = s.r64;
             if(a.den == den){
                 if((a.num ^ num) < 0){
-                    setRat64(a.num + num, den);
+                    const int64_t sum = a.num + num;
+                    if(sum == 0) setInt32(0);
+                    else s.r64.num = sum;
                     return;
                 }
                 const uint64_t sum_mag = absI64(a.num) + absI64(num);
+                if(sum_mag <= static_cast<uint64_t>(INT64_MAX)) [[likely]] {
+                    s.r64.num = (a.num < 0) ? -static_cast<int64_t>(sum_mag)
+                                            : static_cast<int64_t>(sum_mag);
+                    return;
+                }
+                // Overflowed INT64_MAX: try reducing before promoting to BigRat.
                 const uint64_t g2 = std::gcd(sum_mag, den);
                 const uint64_t red_mag = (g2 == 1) ? sum_mag : (sum_mag / g2);
                 const uint64_t red_den = (g2 == 1) ? den : (den / g2);
@@ -596,38 +592,42 @@ void ExactReal::addRat64(int64_t num, uint64_t den) {
                 if(red_mag <= static_cast<uint64_t>(INT64_MAX)){
                     const int64_t signed_num = (a.num < 0) ? -static_cast<int64_t>(red_mag)
                                                            : static_cast<int64_t>(red_mag);
-                    setRat64Reduced(signed_num, red_den);
+                    setRat64Unreduced(signed_num, red_den);
                     return;
                 }
                 promoteToBigRat();
                 break;
             }
 
-            const uint64_t g = (((a.den | den) >> 32) == 0)
-                ? std::gcd(static_cast<uint32_t>(a.den), static_cast<uint32_t>(den))
-                : std::gcd(a.den, den);
-            if(g == 1){
+            // Fast unreduced path: zero GCD if products fit in 64-bit.
+            {
                 const U128 new_den_128 = mulU64(a.den, den);
                 int64_t new_num;
                 if(new_den_128.hi == 0 && tryAddSignedProductsToI64(a.num, den, num, a.den, new_num)){
-                    setRat64Reduced(new_num, new_den_128.lo);
+                    setRat64Unreduced(new_num, new_den_128.lo);
                     return;
                 }
-                promoteToBigRat();
-                break;
             }
 
-            const uint64_t a_den_g = a.den / g;
+            // Overflow: reduce `a` first, then reduce by `gcd(a.den, den)` before promoting to BigRat.
+            reduce();
+            if(tag != Tag::Rat64){
+                addRat64(num, den);
+                return;
+            }
+            const Rat64Data ra = s.r64;
+            const uint64_t g = std::gcd(ra.den, den);
+            const uint64_t a_den_g = ra.den / g;
             const uint64_t b_den_g = den / g;
             int64_t new_num;
-            if(tryAddSignedProductsToI64(a.num, b_den_g, num, a_den_g, new_num)){
+            if(tryAddSignedProductsToI64(ra.num, b_den_g, num, a_den_g, new_num)){
                 if(new_num == 0){ setInt32(0); return; }
                 const uint64_t g2 = std::gcd(absI64(new_num), g);
                 if(g2 != 1) new_num /= static_cast<int64_t>(g2);
                 const uint64_t den_div_g2 = (g2 == 1) ? den : (den / g2);
                 const U128 new_den_128 = mulU64(a_den_g, den_div_g2);
                 if(new_den_128.hi == 0){
-                    setRat64Reduced(new_num, new_den_128.lo);
+                    setRat64Unreduced(new_num, new_den_128.lo);
                     return;
                 }
             }
@@ -643,6 +643,7 @@ void ExactReal::addRat64(int64_t num, uint64_t den) {
 
     mpq_t tmp;
     mpqInitSetRat64(tmp, num, den);
+    mpq_canonicalize(tmp);
     mpq_add(&s.q, &s.q, tmp);
     mpq_clear(tmp);
 }
@@ -740,12 +741,12 @@ void ExactReal::mulI64(int64_t rhs) {
         case Tag::Rat32: {
             const Rat32Data r = s.r32;
             if(rhs > INT32_MIN && rhs <= INT32_MAX){
-                // Rat32 * Int32: cross-reduce in 32-bit, multiply in 64-bit, zero overflow.
-                const uint32_t rhs_mag = absI32(static_cast<int32_t>(rhs));
-                const uint32_t g = std::gcd(rhs_mag, static_cast<uint32_t>(r.den));
-                const int64_t new_num = static_cast<int64_t>(r.num) * (rhs / static_cast<int64_t>(g));
-                const uint64_t new_den = static_cast<uint64_t>(r.den) / g;
-                setRat64Reduced(new_num, new_den);
+                const int64_t new_num = static_cast<int64_t>(r.num) * rhs;
+                if(new_num > INT32_MIN && new_num <= INT32_MAX) [[likely]] {
+                    s.r32.num = static_cast<int32_t>(new_num);
+                }else{
+                    setRat64(new_num, static_cast<uint64_t>(r.den));
+                }
                 return;
             }
             s.r64 = Rat64Data{r.num, static_cast<uint64_t>(r.den)};
@@ -755,13 +756,19 @@ void ExactReal::mulI64(int64_t rhs) {
         case Tag::Rat64: {
             const Rat64Data r = s.r64;
             const uint64_t rhs_mag = absI64(rhs);
+            const U128 p = mulU64(absI64(r.num), rhs_mag);
+            if(p.hi == 0 && p.lo <= static_cast<uint64_t>(INT64_MAX)) [[likely]] {
+                const bool neg = (r.num < 0) != (rhs < 0);
+                s.r64.num = neg ? -static_cast<int64_t>(p.lo) : static_cast<int64_t>(p.lo);
+                return;
+            }
             const uint64_t g = std::gcd(rhs_mag, r.den);
             const uint64_t new_den = r.den / g;
-            const U128 p = mulU64(absI64(r.num), rhs_mag / g);
-            if(p.hi == 0 && p.lo <= static_cast<uint64_t>(INT64_MAX)){
+            const U128 p_red = mulU64(absI64(r.num), rhs_mag / g);
+            if(p_red.hi == 0 && p_red.lo <= static_cast<uint64_t>(INT64_MAX)){
                 const bool neg = (r.num < 0) != (rhs < 0);
-                const int64_t new_num = neg ? -static_cast<int64_t>(p.lo) : static_cast<int64_t>(p.lo);
-                setRat64Reduced(new_num, new_den);
+                const int64_t new_num = neg ? -static_cast<int64_t>(p_red.lo) : static_cast<int64_t>(p_red.lo);
+                setRat64Unreduced(new_num, new_den);
                 return;
             }
             promoteToBigRat();
@@ -803,31 +810,36 @@ void ExactReal::mulU64Signed(uint64_t mag, bool negative) {
 }
 
 void ExactReal::mulRat32(int32_t num, int32_t den) {
-    ASSERT(num != 0 && num != INT32_MIN && den >= 2);
+    ASSERT(num != 0 && num != INT32_MIN && den >= 1);
     if(tag == Tag::Int32){
         const int32_t v = s.i32;
         if(v == 0) return;
-        const uint32_t g = std::gcd(absI32(v), static_cast<uint32_t>(den));
-        const int64_t new_num = static_cast<int64_t>(v / static_cast<int32_t>(g)) * static_cast<int64_t>(num);
-        const uint64_t new_den = static_cast<uint64_t>(den) / g;
-        setRat64Reduced(new_num, new_den);
+        const int64_t new_num = static_cast<int64_t>(v) * static_cast<int64_t>(num);
+        if(new_num > INT32_MIN && new_num <= INT32_MAX) [[likely]] {
+            s.r32 = Rat32Data{static_cast<int32_t>(new_num), den};
+            tag = Tag::Rat32;
+        }else{
+            setRat64(new_num, static_cast<uint64_t>(den));
+        }
         return;
     }
     if(tag == Tag::Rat32){
         const Rat32Data a = s.r32;
-        const uint32_t g1 = std::gcd(absI32(a.num), static_cast<uint32_t>(den));
-        const uint32_t g2 = std::gcd(absI32(num), static_cast<uint32_t>(a.den));
-        const int64_t new_num = static_cast<int64_t>(a.num / static_cast<int32_t>(g1))
-                              * static_cast<int64_t>(num / static_cast<int32_t>(g2));
-        const uint64_t new_den = (static_cast<uint64_t>(a.den) / g2) * (static_cast<uint64_t>(den) / g1);
-        setRat64Reduced(new_num, new_den);
+        const int64_t new_num = static_cast<int64_t>(a.num) * static_cast<int64_t>(num);
+        const uint64_t new_den = static_cast<uint64_t>(a.den) * static_cast<uint64_t>(den);
+        if(new_num > INT32_MIN && new_num <= INT32_MAX && new_den <= static_cast<uint64_t>(INT32_MAX)) [[likely]] {
+            s.r32 = Rat32Data{static_cast<int32_t>(new_num), static_cast<int32_t>(new_den)};
+            return;
+        }
+        // Only reduce when crossing out of 32-bit tier (collapses telescoping products back to Rat32).
+        setRat64(new_num, new_den);
         return;
     }
     mulRat64(num, static_cast<uint64_t>(den));
 }
 
 void ExactReal::mulRat64(int64_t num, uint64_t den) {
-    ASSERT(num != 0 && num != INT64_MIN && den >= 2);
+    ASSERT(num != 0 && num != INT64_MIN && den >= 1);
     switch(tag){
         case Tag::Int32:
             s.i64 = s.i32;
@@ -836,13 +848,19 @@ void ExactReal::mulRat64(int64_t num, uint64_t den) {
         case Tag::Int64: {
             const int64_t a = s.i64;
             if(a == 0) return;
+            const U128 p = mulU64(absI64(a), absI64(num));
+            if(p.hi == 0 && p.lo <= static_cast<uint64_t>(INT64_MAX)) [[likely]] {
+                const bool neg = (a < 0) != (num < 0);
+                setRat64Unreduced(neg ? -static_cast<int64_t>(p.lo) : static_cast<int64_t>(p.lo), den);
+                return;
+            }
             const uint64_t g = std::gcd(absI64(a), den);
             const uint64_t new_den = den / g;
-            const U128 p = mulU64(absI64(a) / g, absI64(num));
-            if(p.hi == 0 && p.lo <= static_cast<uint64_t>(INT64_MAX)){
+            const U128 p_red = mulU64(absI64(a) / g, absI64(num));
+            if(p_red.hi == 0 && p_red.lo <= static_cast<uint64_t>(INT64_MAX)){
                 const bool neg = (a < 0) != (num < 0);
-                const int64_t new_num = neg ? -static_cast<int64_t>(p.lo) : static_cast<int64_t>(p.lo);
-                setRat64Reduced(new_num, new_den);
+                const int64_t new_num = neg ? -static_cast<int64_t>(p_red.lo) : static_cast<int64_t>(p_red.lo);
+                setRat64Unreduced(new_num, new_den);
                 return;
             }
             promoteToBigRat();
@@ -854,16 +872,30 @@ void ExactReal::mulRat64(int64_t num, uint64_t den) {
             [[fallthrough]];
         case Tag::Rat64: {
             const Rat64Data a = s.r64;
-            const uint64_t g1 = std::gcd(absI64(a.num), den);
-            const uint64_t g2 = std::gcd(absI64(num), a.den);
-            const U128 new_den_128 = mulU64(a.den / g2, den / g1);
-            const U128 new_num_128 = mulU64(absI64(a.num) / g1, absI64(num) / g2);
+            const U128 raw_den = mulU64(a.den, den);
+            const U128 raw_num = mulU64(absI64(a.num), absI64(num));
+            if(raw_den.hi == 0 && raw_num.hi == 0 && raw_num.lo <= static_cast<uint64_t>(INT64_MAX)) [[likely]] {
+                const bool neg = (a.num < 0) != (num < 0);
+                setRat64Unreduced(neg ? -static_cast<int64_t>(raw_num.lo) : static_cast<int64_t>(raw_num.lo), raw_den.lo);
+                return;
+            }
+            // Overflow: reduce `a` first, then cross-reduce before promoting to BigRat.
+            reduce();
+            if(tag != Tag::Rat64){
+                mulRat64(num, den);
+                return;
+            }
+            const Rat64Data ra = s.r64;
+            const uint64_t g1 = std::gcd(absI64(ra.num), den);
+            const uint64_t g2 = std::gcd(absI64(num), ra.den);
+            const U128 new_den_128 = mulU64(ra.den / g2, den / g1);
+            const U128 new_num_128 = mulU64(absI64(ra.num) / g1, absI64(num) / g2);
             if(new_den_128.hi == 0 && new_num_128.hi == 0 &&
                new_num_128.lo <= static_cast<uint64_t>(INT64_MAX)){
-                const bool neg = (a.num < 0) != (num < 0);
+                const bool neg = (ra.num < 0) != (num < 0);
                 const int64_t new_num = neg ? -static_cast<int64_t>(new_num_128.lo)
                                             : static_cast<int64_t>(new_num_128.lo);
-                setRat64Reduced(new_num, new_den_128.lo);
+                setRat64Unreduced(new_num, new_den_128.lo);
                 return;
             }
             promoteToBigRat();
@@ -878,6 +910,7 @@ void ExactReal::mulRat64(int64_t num, uint64_t den) {
 
     mpq_t tmp;
     mpqInitSetRat64(tmp, num, den);
+    mpq_canonicalize(tmp);
     mpq_mul(&s.q, &s.q, tmp);
     mpq_clear(tmp);
 }
@@ -958,6 +991,7 @@ void ExactReal::div(const ExactReal& rhs) {
                 promoteToBigRat();
                 mpq_t tmp;
                 mpqInitSetRat64(tmp, r.num, r.den);
+                mpq_canonicalize(tmp);
                 mpq_div(&s.q, &s.q, tmp);
                 mpq_clear(tmp);
             }
@@ -983,28 +1017,16 @@ void ExactReal::div(const ExactReal& rhs) {
 // Direct Node Folding (single switch on node.type)
 // ---------------------------------------------------------------------------
 
-void ExactReal::addNode(const Node::Metadata& node) {
+void ExactReal::addNodeSlow(const Node::Metadata& node) {
     switch(node.type){
         case Node::TypeZero:
             break;
-        case Node::TypeIntNativePos: {
-            const uint64_t mag = Node::NativeIntegerNode::downcast(node).payload;
-            if(tag == Tag::Int32 && mag <= static_cast<uint64_t>(INT32_MAX)) [[likely]] {
-                setInt64(static_cast<int64_t>(s.i32) + static_cast<int64_t>(mag));
-            }else{
-                addU64Signed(mag, false);
-            }
+        case Node::TypeIntNativePos:
+            addU64Signed(Node::NativeIntegerNode::downcast(node).payload, false);
             break;
-        }
-        case Node::TypeIntNativeNeg: {
-            const uint64_t mag = Node::NativeIntegerNode::downcast(node).payload;
-            if(tag == Tag::Int32 && mag <= static_cast<uint64_t>(INT32_MAX)) [[likely]] {
-                setInt64(static_cast<int64_t>(s.i32) - static_cast<int64_t>(mag));
-            }else{
-                addU64Signed(mag, true);
-            }
+        case Node::TypeIntNativeNeg:
+            addU64Signed(Node::NativeIntegerNode::downcast(node).payload, true);
             break;
-        }
         case Node::TypeIntBig:
             addBigInt(Node::BigIntegerNode::downcast(node).payload);
             break;
@@ -1047,30 +1069,18 @@ void ExactReal::addNode(const Node::Metadata& node) {
     }
 }
 
-void ExactReal::mulNode(const Node::Metadata& node) {
+void ExactReal::mulNodeSlow(const Node::Metadata& node) {
     switch(node.type){
         case Node::TypeZero:
             destroyBig();
             setInt32(0);
             break;
-        case Node::TypeIntNativePos: {
-            const uint64_t mag = Node::NativeIntegerNode::downcast(node).payload;
-            if(tag == Tag::Int32 && mag <= static_cast<uint64_t>(INT32_MAX)) [[likely]] {
-                setInt64(static_cast<int64_t>(s.i32) * static_cast<int64_t>(mag));
-            }else{
-                mulU64Signed(mag, false);
-            }
+        case Node::TypeIntNativePos:
+            mulU64Signed(Node::NativeIntegerNode::downcast(node).payload, false);
             break;
-        }
-        case Node::TypeIntNativeNeg: {
-            const uint64_t mag = Node::NativeIntegerNode::downcast(node).payload;
-            if(tag == Tag::Int32 && mag <= static_cast<uint64_t>(INT32_MAX)) [[likely]] {
-                setInt64(static_cast<int64_t>(s.i32) * -static_cast<int64_t>(mag));
-            }else{
-                mulU64Signed(mag, true);
-            }
+        case Node::TypeIntNativeNeg:
+            mulU64Signed(Node::NativeIntegerNode::downcast(node).payload, true);
             break;
-        }
         case Node::TypeIntBig:
             mulBigInt(Node::BigIntegerNode::downcast(node).payload);
             break;
@@ -1134,14 +1144,14 @@ const Node::Metadata& ExactReal::memoise(Node::NodePool& pool) {
         case Tag::Rat32: {
             const Rat32Data r = s.r32;
             const NativeRational nat(absI32(r.num), static_cast<uint64_t>(r.den));
-            return (r.num >= 0) ? Rational::memoiseRationalPositiveAlreadyReduced(nat, pool)
-                                : Rational::memoiseRationalNegativeAlreadyReduced(nat, pool);
+            return (r.num >= 0) ? Rational::memoiseRationalPositive(nat, pool)
+                                : Rational::memoiseRationalNegative(nat, pool);
         }
         case Tag::Rat64: {
             const Rat64Data r = s.r64;
             const NativeRational nat(absI64(r.num), r.den);
-            return (r.num >= 0) ? Rational::memoiseRationalPositiveAlreadyReduced(nat, pool)
-                                : Rational::memoiseRationalNegativeAlreadyReduced(nat, pool);
+            return (r.num >= 0) ? Rational::memoiseRationalPositive(nat, pool)
+                                : Rational::memoiseRationalNegative(nat, pool);
         }
         case Tag::BigInt: {
             const __mpz_struct owned = s.z;

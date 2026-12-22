@@ -176,6 +176,7 @@ TEST_CASE("ExactReal Benchmarks") {
         BENCHMARK("ExactReal: addNode x100 Rat32 (den=6)") {
             ExactReal acc(0);
             for(const Metadata* n : nodes) acc.addNode(*n);
+            acc.reduce();
             return acc.isZero();
         };
 
@@ -196,6 +197,7 @@ TEST_CASE("ExactReal Benchmarks") {
         BENCHMARK("ExactReal: addNode x8 coprime Rat32 (1/2..1/19)") {
             ExactReal acc(0);
             for(const Metadata* n : coprime_nodes) acc.addNode(*n);
+            acc.reduce();
             return acc.isZero();
         };
 
@@ -215,6 +217,7 @@ TEST_CASE("ExactReal Benchmarks") {
         BENCHMARK("ExactReal: mulNode x12 telescoping Rat32") {
             ExactReal acc(1);
             for(const Metadata* n : mul_nodes) acc.mulNode(*n);
+            acc.reduce();
             return acc.isZero();
         };
 
@@ -260,6 +263,7 @@ TEST_CASE("ExactReal Benchmarks") {
         BENCHMARK("ExactReal: addNode x50 Rat64 (alternating sign)") {
             ExactReal acc(0);
             for(const Metadata* n : rat64_nodes) acc.addNode(*n);
+            acc.reduce();
             return acc.isZero();
         };
 
@@ -277,6 +281,7 @@ TEST_CASE("ExactReal Benchmarks") {
         BENCHMARK("ExactReal: addNode x50 Rat64 + Int64 (alternating sign)") {
             ExactReal acc = ExactReal::fromRational(3000000000LL, 3000000001ULL);
             for(int i = 0; i < 50; ++i) acc.addNode((i & 1) ? neg_i64 : pos_i64);
+            acc.reduce();
             return acc.isZero();
         };
 

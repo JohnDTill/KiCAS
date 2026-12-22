@@ -121,8 +121,11 @@ TEST_CASE("ExactReal - Widening Ladder and Arithmetic") {
         REQUIRE(a.getTag() == ExactReal::Tag::Rat32);
         REQUIRE(a.memoise(pool) == Rational::getStaticMemoisedPositive(5, 6));
 
-        // Rat32 + Rat32 -> Int32
+        // Rat32 + Rat32 -> 1 (delayed normalisation: isOne() is true immediately, reduce() demotes to Int32)
         a += ExactReal::fromRational(1, 6);
+        REQUIRE(a.isOne());
+        REQUIRE(a.isInteger());
+        a.reduce();
         REQUIRE(a.getTag() == ExactReal::Tag::Int32);
         REQUIRE(a.isOne());
 
