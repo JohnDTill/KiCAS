@@ -1193,15 +1193,17 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
         // Rational exponent on exact numeric base: b^(p/q)
         if(exp.type == TypeRatNativePos || exp.type == TypeRatNativeNeg){
             const NativeRational r = NativeRationalNode::downcast(exp).payload;
-            const bool exp_neg = (exp.type == TypeRatNativeNeg);
-            if(!isNegativeExactNumber(base)){
-                return exactNumericPowRat(base, r.num, r.den, exp_neg, pool);
-            }else if(r.den % 2 == 1){
-                // Odd root of a negative real number: (-b)^(p/q) = (-1)^p * b^(p/q).
-                RealValue pos_base = RealValue::fromNode(base);
-                pos_base.negate();
-                const Metadata& mag_res = exactNumericPowRat(pos_base.memoise(pool), r.num, r.den, exp_neg, pool);
-                return (r.num % 2 == 1) ? scalarNeg(mag_res, stack, pool) : mag_res;
+            if(r.num <= 10000ULL){
+                const bool exp_neg = (exp.type == TypeRatNativeNeg);
+                if(!isNegativeExactNumber(base)){
+                    return exactNumericPowRat(base, r.num, r.den, exp_neg, pool);
+                }else if(r.den % 2 == 1){
+                    // Odd root of a negative real number: (-b)^(p/q) = (-1)^p * b^(p/q).
+                    RealValue pos_base = RealValue::fromNode(base);
+                    pos_base.negate();
+                    const Metadata& mag_res = exactNumericPowRat(pos_base.memoise(pool), r.num, r.den, exp_neg, pool);
+                    return (r.num % 2 == 1) ? scalarNeg(mag_res, stack, pool) : mag_res;
+                }
             }
         }
         // Product law for added exponent: a^(c + rest) ⇒ a^c * a^rest

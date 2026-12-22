@@ -505,5 +505,11 @@ TEST_CASE("Scalar Algebra - Floating-Point Folding") {
     REQUIRE(p2.type == TypeFloat);
     REQUIRE(FloatNode::downcast(p2).payload == static_cast<FloatingPoint>(2.0));
 
+    // Fractions & roots containing floats safely bypass FLINT polynomial factoring over Q
+    const Metadata& float_sum = scalarAdd(scalarMul(f1_5, x, stack, pool), f2_5, stack, pool);
+    const Metadata& xp1 = scalarAdd(x, Integer::getStaticMemoisedPositive(1), stack, pool);
+    REQUIRE(scalarDiv(float_sum, xp1, stack, pool).type == TypeScalarFrac);
+    REQUIRE(scalarSqrt(scalarAdd(scalarPow(x, _2, stack, pool), float_sum, stack, pool), stack, pool).type == TypeScalarPower);
+
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }

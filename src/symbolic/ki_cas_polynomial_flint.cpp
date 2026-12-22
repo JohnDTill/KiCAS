@@ -39,8 +39,9 @@ struct FactorDecomp {
     bool neg = false;
 };
 
-/// Safe upper bound so `exp_num * (lcm / exp_den) + bias` never overflows 32-bit `slong`/`ulong`.
+/// Safe upper bound so `exp_num * (lcm / exp_den) + bias` never overflows or blows up dense `fmpq_poly`.
 constexpr uint64_t kMaxPolyExp = 10000ULL;
+constexpr uint64_t kMaxDensePolyDeg = 4096ULL;
 
 /// Decompose a non-numeric factor into `(poly_base, ±exp_num / exp_den)` with `exp_num >= 1, exp_den >= 1`.
 FactorDecomp decomposeFactor(const Metadata& factor, NodeStack& stack, NodePool& pool) {
@@ -132,11 +133,13 @@ struct FlintPolyState {
 void collectVarsFromExpr(const Metadata& expr, FlintPolyState& state, NodeStack& stack, NodePool& pool) {
     auto visitFactor = [&](const Metadata& f) {
         if(state.abort || isExactNumber(f.type)) return;
+        if(f.type == TypeFloat){ state.abort = true; return; }
         const FactorDecomp d = decomposeFactor(f, stack, pool);
         state.registerVar(*d.base, d.exp_num, d.exp_den, d.neg);
     };
     auto visitTerm = [&](const Metadata& term) {
         if(state.abort || isExactNumber(term.type)) return;
+        if(term.type == TypeFloat){ state.abort = true; return; }
         if(term.type == TypeScalarMul){
             for(const Metadata* f : NaryNode::downcast(term).kids()) visitFactor(*f);
         }else{
@@ -302,15 +305,17 @@ const Metadata& buildSingleVarNode(const PolyVar& v, NodeStack& stack, NodePool&
         stack, pool);
 }
 
-void populateFmpqPoly(
+bool populateFmpqPoly(
     fmpq_poly_t poly, const Metadata& expr, const PolyVar& var,
     NodeStack& stack, NodePool& pool) {
     fmpq_t coeff, existing;
     fmpq_init(coeff);
     fmpq_init(existing);
 
+    bool ok = true;
     auto pushTerm = [&](const Metadata& term) {
-        slong deg = static_cast<slong>(var.bias);
+        if(!ok) return;
+        int64_t deg = static_cast<int64_t>(var.bias);
         if(isExactNumber(term.type)){
             setFmpqFromNode(coeff, term);
         }else if(term.type == TypeScalarMul){
@@ -320,20 +325,23 @@ void populateFmpqPoly(
                     setFmpqFromNode(coeff, *f);
                 }else{
                     const FactorDecomp d = decomposeFactor(*f, stack, pool);
-                    const slong step = static_cast<slong>(d.exp_num * (var.lcm / d.exp_den));
-                    deg = d.neg ? (deg - step) : (deg + step);
+                    const uint64_t step = d.exp_num * (var.lcm / d.exp_den);
+                    if(step > kMaxDensePolyDeg){ ok = false; return; }
+                    deg = d.neg ? (deg - static_cast<int64_t>(step)) : (deg + static_cast<int64_t>(step));
                 }
             }
         }else{
             fmpq_one(coeff);
             const FactorDecomp d = decomposeFactor(term, stack, pool);
-            const slong step = static_cast<slong>(d.exp_num * (var.lcm / d.exp_den));
-            deg = d.neg ? (deg - step) : (deg + step);
+            const uint64_t step = d.exp_num * (var.lcm / d.exp_den);
+            if(step > kMaxDensePolyDeg){ ok = false; return; }
+            deg = d.neg ? (deg - static_cast<int64_t>(step)) : (deg + static_cast<int64_t>(step));
         }
-        ASSERT(deg >= 0);
-        fmpq_poly_get_coeff_fmpq(existing, poly, deg);
+        if(deg < 0 || static_cast<uint64_t>(deg) > kMaxDensePolyDeg){ ok = false; return; }
+        const slong sdeg = static_cast<slong>(deg);
+        fmpq_poly_get_coeff_fmpq(existing, poly, sdeg);
         if(!fmpq_is_zero(existing)) fmpq_add(coeff, coeff, existing);
-        fmpq_poly_set_coeff_fmpq(poly, deg, coeff);
+        fmpq_poly_set_coeff_fmpq(poly, sdeg, coeff);
     };
 
     if(expr.type == TypeScalarAdd){
@@ -344,6 +352,7 @@ void populateFmpqPoly(
 
     fmpq_clear(coeff);
     fmpq_clear(existing);
+    return ok;
 }
 
 const Metadata& nodeFromFmpqPoly(
@@ -561,24 +570,24 @@ std::pair<const Metadata*, const Metadata*> attemptPolynomialFractionReduction(
         fmpq_poly_init(den_poly);
         fmpq_poly_init(gcd);
 
-        populateFmpqPoly(num_poly, num, state.vars[0], stack, pool);
-        populateFmpqPoly(den_poly, den, state.vars[0], stack, pool);
-        fmpq_poly_gcd(gcd, num_poly, den_poly);
-
         std::pair<const Metadata*, const Metadata*> result{nullptr, nullptr};
-        if(fmpq_poly_degree(gcd) >= 1){
-            fmpq_poly_t red_num, red_den;
-            fmpq_poly_init(red_num);
-            fmpq_poly_init(red_den);
-            fmpq_poly_div(red_num, num_poly, gcd);
-            fmpq_poly_div(red_den, den_poly, gcd);
-            const Metadata& var_node = buildSingleVarNode(state.vars[0], stack, pool);
-            result = {
-                &nodeFromFmpqPoly(red_num, var_node, stack, pool),
-                &nodeFromFmpqPoly(red_den, var_node, stack, pool)
-            };
-            fmpq_poly_clear(red_num);
-            fmpq_poly_clear(red_den);
+        if(populateFmpqPoly(num_poly, num, state.vars[0], stack, pool) &&
+           populateFmpqPoly(den_poly, den, state.vars[0], stack, pool)){
+            fmpq_poly_gcd(gcd, num_poly, den_poly);
+            if(fmpq_poly_degree(gcd) >= 1){
+                fmpq_poly_t red_num, red_den;
+                fmpq_poly_init(red_num);
+                fmpq_poly_init(red_den);
+                fmpq_poly_div(red_num, num_poly, gcd);
+                fmpq_poly_div(red_den, den_poly, gcd);
+                const Metadata& var_node = buildSingleVarNode(state.vars[0], stack, pool);
+                result = {
+                    &nodeFromFmpqPoly(red_num, var_node, stack, pool),
+                    &nodeFromFmpqPoly(red_den, var_node, stack, pool)
+                };
+                fmpq_poly_clear(red_num);
+                fmpq_poly_clear(red_den);
+            }
         }
 
         fmpq_poly_clear(num_poly);
@@ -734,7 +743,10 @@ const Metadata* attemptPolynomialRoot(
     if(state.vars.size() == 1){
         fmpq_poly_t poly;
         fmpq_poly_init(poly);
-        populateFmpqPoly(poly, node, state.vars[0], stack, pool);
+        if(!populateFmpqPoly(poly, node, state.vars[0], stack, pool)){
+            fmpq_poly_clear(poly);
+            return nullptr;
+        }
 
         fmpz_poly_t zpoly;
         fmpz_poly_init(zpoly);
