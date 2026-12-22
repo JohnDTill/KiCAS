@@ -16,8 +16,10 @@
 #include <flint/fmpz_poly_factor.h>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <numeric>
+#include <span>
 #include <vector>
 
 namespace KiCAS2 {
@@ -81,9 +83,48 @@ FactorDecomp decomposeFactor(const Metadata& factor, NodeStack& stack, NodePool&
     return {&factor, 1, 1, false};
 }
 
+/// Small-buffer vector for polynomial variables/exponents (avoids heap allocs for <= 16 vars).
+template<typename T, size_t InlineCap = 16>
+struct SmallVec {
+    std::array<T, InlineCap> inl{};
+    std::vector<T> ext;
+    size_t len = 0;
+
+    bool empty() const noexcept { return len == 0; }
+    size_t size() const noexcept { return len; }
+    T* data() noexcept { return ext.empty() ? inl.data() : ext.data(); }
+    const T* data() const noexcept { return ext.empty() ? inl.data() : ext.data(); }
+    T& operator[](size_t i) noexcept { return data()[i]; }
+    const T& operator[](size_t i) const noexcept { return data()[i]; }
+    T* begin() noexcept { return data(); }
+    T* end() noexcept { return data() + len; }
+    const T* begin() const noexcept { return data(); }
+    const T* end() const noexcept { return data() + len; }
+
+    void push_back(const T& v) {
+        if(ext.empty() && len < InlineCap){
+            inl[len++] = v;
+        }else{
+            if(ext.empty()) ext.assign(inl.begin(), inl.begin() + static_cast<ptrdiff_t>(len));
+            ext.push_back(v);
+            ++len;
+        }
+    }
+
+    void resize(size_t n) {
+        if(n <= InlineCap && ext.empty()){
+            len = n;
+        }else{
+            if(ext.empty()) ext.assign(inl.begin(), inl.begin() + static_cast<ptrdiff_t>(len));
+            ext.resize(n);
+            len = n;
+        }
+    }
+};
+
 struct FlintPolyState {
-    std::vector<PolyVar> vars;
-    std::vector<ulong> exp;
+    SmallVec<PolyVar> vars;
+    SmallVec<ulong> exp;
     bool abort = false;
 
     size_t findVar(const Metadata& base) const noexcept {
@@ -405,7 +446,7 @@ const Metadata& nodeFromFmpzPoly(
 
 const Metadata& nodeFromFlintPoly(
     const fmpq_mpoly_t poly, fmpq_mpoly_ctx_t ctx,
-    const std::vector<const Metadata*>& var_nodes, std::vector<ulong>& exp_buf,
+    std::span<const Metadata* const> var_nodes, SmallVec<ulong>& exp_buf,
     NodeStack& stack, NodePool& pool) {
     const slong len = fmpq_mpoly_length(poly, ctx);
     if(len == 0) return Integer::getStaticMemoisedPositive(0);
@@ -443,10 +484,9 @@ const Metadata& nodeFromFlintPoly(
     return scalarAdd(sum_frame, stack, pool);
 }
 
-std::vector<const Metadata*> buildVarNodes(
+SmallVec<const Metadata*> buildVarNodes(
     const FlintPolyState& state, NodeStack& stack, NodePool& pool) {
-    std::vector<const Metadata*> var_nodes;
-    var_nodes.reserve(state.vars.size());
+    SmallVec<const Metadata*> var_nodes;
     for(const PolyVar& v : state.vars){
         if(v.lcm == 1){
             var_nodes.push_back(v.base);
@@ -625,8 +665,9 @@ std::pair<const Metadata*, const Metadata*> attemptPolynomialFractionReduction(
     std::pair<const Metadata*, const Metadata*> result{nullptr, nullptr};
     if(ok && !fmpq_mpoly_is_one(gcd, ctx)){
         const auto var_nodes = buildVarNodes(state, stack, pool);
-        const Metadata& new_num = nodeFromFlintPoly(reduced_num, ctx, var_nodes, state.exp, stack, pool);
-        const Metadata& new_den = nodeFromFlintPoly(reduced_den, ctx, var_nodes, state.exp, stack, pool);
+        const std::span<const Metadata* const> var_span(var_nodes.data(), var_nodes.size());
+        const Metadata& new_num = nodeFromFlintPoly(reduced_num, ctx, var_span, state.exp, stack, pool);
+        const Metadata& new_den = nodeFromFlintPoly(reduced_den, ctx, var_span, state.exp, stack, pool);
         result = {&new_num, &new_den};
     }
 
@@ -642,7 +683,7 @@ std::pair<const Metadata*, const Metadata*> attemptPolynomialFractionReduction(
 
 static const Metadata* tryExtractRootFromFlintPoly(
     const fmpq_mpoly_t poly, fmpq_mpoly_ctx_t ctx, uint64_t n,
-    const FlintPolyState& state, std::vector<ulong>& exp_buf,
+    const FlintPolyState& state, SmallVec<ulong>& exp_buf,
     NodeStack& stack, NodePool& pool) {
     // Fast path for square root via `fmpq_mpoly_sqrt`.
     if(n == 2){
@@ -651,7 +692,7 @@ static const Metadata* tryExtractRootFromFlintPoly(
         const Metadata* ans = nullptr;
         if(fmpq_mpoly_sqrt(root, poly, ctx)){
             const auto var_nodes = buildVarNodes(state, stack, pool);
-            ans = &nodeFromFlintPoly(root, ctx, var_nodes, exp_buf, stack, pool);
+            ans = &nodeFromFlintPoly(root, ctx, std::span<const Metadata* const>(var_nodes.data(), var_nodes.size()), exp_buf, stack, pool);
         }
         fmpq_mpoly_clear(root, ctx);
         if(ans) return ans;
@@ -699,7 +740,8 @@ static const Metadata* tryExtractRootFromFlintPoly(
             for(slong i = 0; i < num_factors; ++i){
                 const slong exp = fmpq_mpoly_factor_get_exp_si(factored, i, ctx) / static_cast<slong>(n);
                 fmpq_mpoly_factor_get_base(factor_base, factored, i, ctx);
-                const Metadata& f_node = nodeFromFlintPoly(factor_base, ctx, var_nodes, exp_buf, stack, pool);
+                const Metadata& f_node = nodeFromFlintPoly(
+                    factor_base, ctx, std::span<const Metadata* const>(var_nodes.data(), var_nodes.size()), exp_buf, stack, pool);
                 if(exp == 1){
                     mul_frame.push(f_node);
                 }else{

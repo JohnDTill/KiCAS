@@ -134,12 +134,30 @@ const Metadata& exactNumericPowRat(
 
         // Reduce root degree `exp_den` by testing each prime factor of `exp_den`.
         if(exp_den == 2){
-            // Fast path for square roots (avoids std::vector heap allocation).
+            // Fast path for square roots.
             uint64_t rn = 0, rd = 0;
             if(tryExactRootU64(b_num, 2, rn) && tryExactRootU64(b_den, 2, rd)){
                 b_num = rn;
                 b_den = rd;
                 exp_den = 1;
+            }
+        }else if(exp_den < kSmallestPrimeFactor.size()){
+            // Zero-allocation SPF loop for root degrees < 256.
+            uint32_t d = static_cast<uint32_t>(exp_den);
+            while(d > 1){
+                const uint8_t prime = kSmallestPrimeFactor[d];
+                uint32_t count = 0;
+                do { d /= prime; ++count; } while(d > 1 && kSmallestPrimeFactor[d] == prime);
+                for(uint32_t c = 0; c < count; ++c){
+                    uint64_t rn = 0, rd = 0;
+                    if(tryExactRootU64(b_num, prime, rn) && tryExactRootU64(b_den, prime, rd)){
+                        b_num = rn;
+                        b_den = rd;
+                        exp_den /= prime;
+                    }else{
+                        break;
+                    }
+                }
             }
         }else{
             std::vector<PrimePower> factors;
@@ -260,42 +278,61 @@ void flattenCommutativeInto(
     }
 }
 
-/// Fold all numeric nodes (exact and float) out of `frame` using `RealValue::mulNode`.
-RealValue foldMulNumbers(NodeStack::Frame& frame) {
-    RealValue prod(1);
+struct MulFoldInfo {
+    RealValue coeff{1};
+    bool has_power = false;
+    bool has_frac = false;
+    bool has_add = false;
+};
+
+/// Fold all numeric nodes (exact and float) out of `frame` using `RealValue::mulNode`
+/// while recording which compound factor types are present in a single pass.
+MulFoldInfo foldMulNumbers(NodeStack::Frame& frame) {
+    MulFoldInfo info;
     auto s = frame.span();
     size_t write = 0;
     for(size_t i = 0; i < s.size(); ++i){
         const Metadata* node = s[i];
-        if(isNumber(node->type)){
-            prod.mulNode(*node);
+        const Type t = node->type;
+        if(isNumber(t)){
+            info.coeff.mulNode(*node);
         }else{
+            if(t == TypeScalarPower) info.has_power = true;
+            else if(t == TypeScalarFrac) info.has_frac = true;
+            else if(t == TypeScalarAdd) info.has_add = true;
             s[write++] = node;
         }
     }
-    if(prod.isZero()){
+    if(info.coeff.isZero()){
         frame.shrinkTo(0);
-        return prod;
+        return info;
     }
     frame.shrinkTo(write);
-    return prod;
+    return info;
 }
 
-/// Fold all numeric nodes (exact and float) out of `frame` using `RealValue::addNode`.
-RealValue foldAddNumbers(NodeStack::Frame& frame) {
-    RealValue sum(0);
+struct AddFoldInfo {
+    RealValue term{0};
+    bool has_frac = false;
+};
+
+/// Fold all numeric nodes (exact and float) out of `frame` using `RealValue::addNode`
+/// while recording whether any fraction terms are present.
+AddFoldInfo foldAddNumbers(NodeStack::Frame& frame) {
+    AddFoldInfo info;
     auto s = frame.span();
     size_t write = 0;
     for(size_t i = 0; i < s.size(); ++i){
         const Metadata* node = s[i];
         if(isNumber(node->type)){
-            sum.addNode(*node);
+            info.term.addNode(*node);
         }else{
+            if(node->type == TypeScalarFrac) info.has_frac = true;
             s[write++] = node;
         }
     }
     frame.shrinkTo(write);
-    return sum;
+    return info;
 }
 
 /// Fold numeric roots and positive numeric coefficients together under a single canonical root:
@@ -854,24 +891,32 @@ const Metadata& makeFraction(
 
 /// Core canonicalisation of an already-flattened MUL frame.
 const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, NodePool& pool) {
-    RealValue literal_coeff = foldMulNumbers(frame);
+    MulFoldInfo fold = foldMulNumbers(frame);
+    RealValue& literal_coeff = fold.coeff;
     if(literal_coeff.isZero()) return literal_coeff.memoise(pool);
 
-    foldIrrationalFactors(frame, literal_coeff, pool);
-    if(literal_coeff.isZero()) return literal_coeff.memoise(pool);
+    if(fold.has_power){
+        foldIrrationalFactors(frame, literal_coeff, pool);
+        if(literal_coeff.isZero()) return literal_coeff.memoise(pool);
+    }
 
+    const size_t before_collect = frame.size();
     collectLikeBases(frame, literal_coeff, stack, pool);
     if(literal_coeff.isZero()) return literal_coeff.memoise(pool);
 
-    // Re-fold numeric roots in case collectLikeBases created a new one (e.g. 2 * 2^(1/2)).
-    foldIrrationalFactors(frame, literal_coeff, pool);
+    // Re-fold numeric roots only if collectLikeBases modified the frame (e.g. created a new root).
+    if(frame.size() != before_collect || fold.has_power){
+        foldIrrationalFactors(frame, literal_coeff, pool);
+    }
 
-    // Hoist multiplied fractions before distributing over ADD.
-    if(const Metadata* frac = simplifyMultipliedFractions(frame, literal_coeff, stack, pool))
-        return *frac;
+    // Hoist multiplied fractions before distributing over ADD (also check if collectLikeBases created one).
+    if(fold.has_frac || frame.size() != before_collect){
+        if(const Metadata* frac = simplifyMultipliedFractions(frame, literal_coeff, stack, pool))
+            return *frac;
+    }
 
     // Distribute over ADD factors directly into a single sum frame (avoids intermediate ADD nodes).
-    {
+    if(fold.has_add || frame.size() != before_collect){
         constexpr size_t kMaxDirectAdds = 16;
         constexpr size_t kMaxDirectTerms = 4096;
         std::array<const NaryNode*, kMaxDirectAdds> adds;
@@ -976,7 +1021,8 @@ const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, 
 
 /// Core canonicalisation of an already-flattened ADD frame.
 const Metadata& canonicaliseAddFrame(NodeStack::Frame& frame, NodeStack& stack, NodePool& pool) {
-    RealValue literal_term = foldAddNumbers(frame);
+    AddFoldInfo fold = foldAddNumbers(frame);
+    RealValue& literal_term = fold.term;
 
     while(collectLikeTerms(frame, literal_term, stack, pool)) {}
 
@@ -987,8 +1033,10 @@ const Metadata& canonicaliseAddFrame(NodeStack::Frame& frame, NodeStack& stack, 
     if(remaining == 0) return Integer::getStaticMemoisedPositive(0);
     if(remaining == 1) return *frame[0];
 
-    if(const Metadata* frac = crossMultiplyAddedFractions(frame, stack, pool))
-        return *frac;
+    if(fold.has_frac){
+        if(const Metadata* frac = crossMultiplyAddedFractions(frame, stack, pool))
+            return *frac;
+    }
 
     return Nary::memoiseNaryUnordered<TypeScalarAdd>(frame.span(), pool);
 }
@@ -1265,9 +1313,73 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
         }
     }
 
-    // Expand positive integer power of ADD: (a + b)^n via repeated squaring
+    // Expand positive integer power of ADD: (t_1 + ... + t_k)^n
     if(base.type == TypeScalarAdd && exp.type == TypeIntNativePos){
         const uint64_t n = NativeIntegerNode::downcast(exp).payload;
+        const NaryNode& add = NaryNode::downcast(base);
+        const size_t k = add.nargs;
+
+        // Direct multinomial expansion when n <= 20 (n! fits in uint64_t) and
+        // term count C(n + k - 1, k - 1) <= 4096: generates each unique composition once
+        // without intermediate ADD nodes or duplicate products.
+        constexpr uint64_t kMaxMultinomialN = 20;
+        constexpr size_t kMaxMultinomialK = 16;
+        constexpr uint64_t kMaxMultinomialTerms = 4096;
+        if(n >= 2 && n <= kMaxMultinomialN && k <= kMaxMultinomialK){
+            uint64_t num_terms = 1;
+            bool fits = true;
+            for(uint64_t i = 1; i <= n; ++i){
+                num_terms = (num_terms * (k - 1 + i)) / i;
+                if(num_terms > kMaxMultinomialTerms){ fits = false; break; }
+            }
+            if(fits){
+                static constexpr std::array<uint64_t, 21> kFact = {
+                    1ULL, 1ULL, 2ULL, 6ULL, 24ULL, 120ULL, 720ULL, 5040ULL, 40320ULL,
+                    362880ULL, 3628800ULL, 39916800ULL, 479001600ULL, 6227020800ULL,
+                    87178291200ULL, 1307674368000ULL, 20922789888000ULL,
+                    355687428096000ULL, 6402373705728000ULL, 121645100408832000ULL,
+                    2432902008176640000ULL
+                };
+
+                // Precompute powers t_i^e for e = 1..n (only k * (n - 1) scalarPow calls).
+                std::array<const Metadata*, kMaxMultinomialK * (kMaxMultinomialN + 1)> pows{};
+                const size_t stride = static_cast<size_t>(n + 1);
+                for(size_t i = 0; i < k; ++i){
+                    pows[i * stride + 1] = add.args[i];
+                    for(uint64_t e = 2; e <= n; ++e)
+                        pows[i * stride + e] = &scalarPow(*add.args[i], Integer::memoiseIntPositive(e, pool), stack, pool);
+                }
+
+                std::array<uint64_t, kMaxMultinomialK> exps{};
+                auto sum_frame = stack.frame();
+
+                auto emit = [&](auto&& self, size_t idx, uint64_t rem, uint64_t denom_fact) -> void {
+                    if(idx + 1 == k){
+                        exps[idx] = rem;
+                        const uint64_t coeff = kFact[n] / (denom_fact * kFact[rem]);
+                        const Metadata* term;
+                        {
+                            auto prod_frame = stack.frame();
+                            if(coeff != 1) prod_frame.push(Integer::memoiseIntPositive(coeff, pool));
+                            for(size_t j = 0; j < k; ++j){
+                                if(exps[j] > 0) prod_frame.push(*pows[j * stride + exps[j]]);
+                            }
+                            term = &scalarMul(prod_frame, stack, pool);
+                        }
+                        sum_frame.push(*term);
+                        return;
+                    }
+                    for(uint64_t e = 0; e <= rem; ++e){
+                        exps[idx] = e;
+                        self(self, idx + 1, rem - e, denom_fact * kFact[e]);
+                    }
+                };
+                emit(emit, 0, n, 1ULL);
+                return scalarAdd(sum_frame, stack, pool);
+            }
+        }
+
+        // Fallback: repeated squaring for large n or k.
         const Metadata* acc = &one;
         const Metadata* cur = &base;
         uint64_t e = n;
