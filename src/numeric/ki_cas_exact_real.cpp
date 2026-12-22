@@ -20,10 +20,13 @@ namespace {
 
 #if defined(_MSC_VER)
 #define KICAS_NOINLINE __declspec(noinline)
+#define KICAS_FORCEINLINE __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
 #define KICAS_NOINLINE __attribute__((noinline))
+#define KICAS_FORCEINLINE __attribute__((always_inline)) inline
 #else
 #define KICAS_NOINLINE
+#define KICAS_FORCEINLINE inline
 #endif
 
 struct U128 {
@@ -134,7 +137,7 @@ inline void mpqInitSetRatU64(mpq_t rop, uint64_t num, uint64_t den, bool negativ
 }
 
 constexpr uint32_t tagPair(ExactReal::Tag a, ExactReal::Tag b) noexcept {
-    return static_cast<uint32_t>(a) * 10U + static_cast<uint32_t>(b);
+    return static_cast<uint32_t>(a) * 11U + static_cast<uint32_t>(b);
 }
 
 constexpr uint32_t nodePair(ExactReal::Tag a, Node::Type b) noexcept {
@@ -150,15 +153,16 @@ constexpr uint32_t nodePair(ExactReal::Tag a, Node::Type b) noexcept {
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// Core setters & promotions
+// Core setters & promotions (static sign templates)
 // ---------------------------------------------------------------------------
 
-void ExactReal::setU128(uint64_t hi, uint64_t lo, bool negative) {
+template<bool Neg>
+inline void ExactReal::setU128NonZero(uint64_t hi, uint64_t lo) {
     ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
-    if(hi == 0){
-        setU64(lo, negative);
+    if(hi == 0ULL){
+        setU64NonZero<Neg>(lo);
     }else{
-        mpzInitSetSignedU128(&s.z, hi, lo, negative);
+        mpzInitSetSignedU128(&s.z, hi, lo, Neg);
         tag = Tag::BigInt;
     }
 }
@@ -167,7 +171,8 @@ KICAS_NOINLINE void ExactReal::setRatU128(uint64_t hi, uint64_t lo, uint64_t den
     ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
     ASSERT(den >= 1);
     if(hi == 0ULL){
-        setRatU64Unreduced(lo, den, negative);
+        if(negative) setRatU64Unreduced<true>(lo, den);
+        else setRatU64Unreduced<false>(lo, den);
         return;
     }
     mpzInitSetSignedU128(mpq_numref(&s.q), hi, lo, negative);
@@ -176,23 +181,25 @@ KICAS_NOINLINE void ExactReal::setRatU128(uint64_t hi, uint64_t lo, uint64_t den
     tag = Tag::BigRat;
 }
 
-void ExactReal::setRatU64Unreduced(uint64_t num, uint64_t den, bool negative) NOEXCEPT_IN_RELEASE {
+template<bool Neg>
+inline void ExactReal::setRatU64Unreduced(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE {
     ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
     ASSERT(den >= 1);
     if(num == 0){
         setZero();
     }else if(den == 1){
-        setU64(num, negative);
+        setU64NonZero<Neg>(num);
     }else if(((num | den) >> 32) == 0ULL){
         s.r32 = Rat32Data{static_cast<uint32_t>(num), static_cast<uint32_t>(den)};
-        tag = negative ? Tag::Rat32Neg : Tag::Rat32Pos;
+        tag = Neg ? Tag::Rat32Neg : Tag::Rat32Pos;
     }else{
         s.r64 = Rat64Data{num, den};
-        tag = negative ? Tag::Rat64Neg : Tag::Rat64Pos;
+        tag = Neg ? Tag::Rat64Neg : Tag::Rat64Pos;
     }
 }
 
-void ExactReal::setRatU64(uint64_t num, uint64_t den, bool negative) NOEXCEPT_IN_RELEASE {
+template<bool Neg>
+void ExactReal::setRatU64(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE {
     ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
     ASSERT(den >= 1);
     if(num == 0){
@@ -200,7 +207,7 @@ void ExactReal::setRatU64(uint64_t num, uint64_t den, bool negative) NOEXCEPT_IN
         return;
     }
     if(den == 1){
-        setU64(num, negative);
+        setU64NonZero<Neg>(num);
         return;
     }
     if(num != 1){
@@ -220,21 +227,25 @@ void ExactReal::setRatU64(uint64_t num, uint64_t den, bool negative) NOEXCEPT_IN
             }
         }
     }
-    setRatU64Unreduced(num, den, negative);
+    setRatU64Unreduced<Neg>(num, den);
 }
 
 void ExactReal::reduce() NOEXCEPT_IN_RELEASE {
-    if(tag == Tag::Rat32Pos || tag == Tag::Rat32Neg){
-        const Rat32Data r = s.r32;
-        setRatU64(r.num, r.den, isNativeNeg(tag));
-    }else if(tag == Tag::Rat64Pos || tag == Tag::Rat64Neg){
-        const Rat64Data r = s.r64;
-        setRatU64(r.num, r.den, isNativeNeg(tag));
+    switch(tag){
+        case Tag::Rat32Pos: setRatU64<false>(s.r32.num, s.r32.den); break;
+        case Tag::Rat32Neg: setRatU64<true>(s.r32.num, s.r32.den); break;
+        case Tag::Rat64Pos: setRatU64<false>(s.r64.num, s.r64.den); break;
+        case Tag::Rat64Neg: setRatU64<true>(s.r64.num, s.r64.den); break;
+        default: break;
     }
 }
 
 void ExactReal::promoteToBigInt() {
     switch(tag){
+        case Tag::Zero:
+            mpz_init_set_ui(&s.z, 0);
+            tag = Tag::BigInt;
+            break;
         case Tag::Int32Pos: {
             const uint32_t v = s.u32;
             mpz_init_set_ui(&s.z, v);
@@ -270,6 +281,10 @@ void ExactReal::promoteToBigInt() {
 
 void ExactReal::promoteToBigRat() {
     switch(tag){
+        case Tag::Zero:
+            mpq_init(&s.q);
+            tag = Tag::BigRat;
+            break;
         case Tag::Int32Pos:
         case Tag::Int32Neg: {
             const uint32_t v = s.u32;
@@ -328,11 +343,11 @@ void ExactReal::promoteToBigRat() {
 ExactReal ExactReal::fromRational(int64_t num, uint64_t den) {
     ASSERT(den >= 1);
     ExactReal r;
-    if(num >= 0){
-        r.setRatU64(static_cast<uint64_t>(num), den, false);
-    }else{
+    if(num > 0){
+        r.setRatU64<false>(static_cast<uint64_t>(num), den);
+    }else if(num < 0){
         const uint64_t mag = static_cast<uint64_t>(-(num + 1)) + 1ULL;
-        r.setRatU64(mag, den, true);
+        r.setRatU64<true>(mag, den);
     }
     return r;
 }
@@ -344,10 +359,10 @@ ExactReal ExactReal::fromNode(const Node::Metadata& node) {
         case TypeZero:
             break;
         case TypeIntNativePos:
-            r.setU64(NativeIntegerNode::downcast(node).payload, false);
+            r.setU64NonZero<false>(NativeIntegerNode::downcast(node).payload);
             break;
         case TypeIntNativeNeg:
-            r.setU64(NativeIntegerNode::downcast(node).payload, true);
+            r.setU64NonZero<true>(NativeIntegerNode::downcast(node).payload);
             break;
         case TypeIntBig:
             mpz_init_set(&r.s.z, &BigIntegerNode::downcast(node).payload);
@@ -355,12 +370,12 @@ ExactReal ExactReal::fromNode(const Node::Metadata& node) {
             break;
         case TypeRatNativePos: {
             const NativeRational p = NativeRationalNode::downcast(node).payload;
-            r.setRatU64Unreduced(p.num, p.den, false);
+            r.setRatU64Unreduced<false>(p.num, p.den);
             break;
         }
         case TypeRatNativeNeg: {
             const NativeRational p = NativeRationalNode::downcast(node).payload;
-            r.setRatU64Unreduced(p.num, p.den, true);
+            r.setRatU64Unreduced<true>(p.num, p.den);
             break;
         }
         case TypeRatBig:
@@ -376,12 +391,11 @@ ExactReal ExactReal::fromNode(const Node::Metadata& node) {
 }
 
 void ExactReal::negate() noexcept {
-    if(tag < Tag::BigInt){
-        if(tag == Tag::Int32Pos && s.u32 == 0) return;
+    if(tag < Tag::Zero){
         tag = flipNativeSign(tag);
     }else if(tag == Tag::BigInt){
         mpz_neg_inplace(&s.z);
-    }else{
+    }else if(tag == Tag::BigRat){
         mpq_neg(&s.q, &s.q);
     }
 }
@@ -390,43 +404,42 @@ void ExactReal::invert() {
     ASSERT(!isZero());
     switch(tag){
         case Tag::Int32Pos:
-        case Tag::Int32Neg: {
-            const uint32_t v = s.u32;
-            if(v == 1) return;
-            const bool neg = isNativeNeg(tag);
-            s.r32 = Rat32Data{1U, v};
-            tag = neg ? Tag::Rat32Neg : Tag::Rat32Pos;
+            if(s.u32 != 1){ s.r32 = Rat32Data{1U, s.u32}; tag = Tag::Rat32Pos; }
             break;
-        }
+        case Tag::Int32Neg:
+            if(s.u32 != 1){ s.r32 = Rat32Data{1U, s.u32}; tag = Tag::Rat32Neg; }
+            break;
         case Tag::Int64Pos:
-        case Tag::Int64Neg: {
-            const uint64_t v = s.u64;
-            const bool neg = isNativeNeg(tag);
-            s.r64 = Rat64Data{1ULL, v};
-            tag = neg ? Tag::Rat64Neg : Tag::Rat64Pos;
+            s.r64 = Rat64Data{1ULL, s.u64};
+            tag = Tag::Rat64Pos;
             break;
-        }
+        case Tag::Int64Neg:
+            s.r64 = Rat64Data{1ULL, s.u64};
+            tag = Tag::Rat64Neg;
+            break;
         case Tag::Rat32Pos:
-        case Tag::Rat32Neg: {
-            const Rat32Data r = s.r32;
-            const bool neg = isNativeNeg(tag);
-            if(r.num == 1){ setU32(r.den, neg); }
-            else { s.r32 = Rat32Data{r.den, r.num}; }
+            if(s.r32.num == 1) setU32NonZero<false>(s.r32.den);
+            else s.r32 = Rat32Data{s.r32.den, s.r32.num};
             break;
-        }
+        case Tag::Rat32Neg:
+            if(s.r32.num == 1) setU32NonZero<true>(s.r32.den);
+            else s.r32 = Rat32Data{s.r32.den, s.r32.num};
+            break;
         case Tag::Rat64Pos:
-        case Tag::Rat64Neg: {
-            const Rat64Data r = s.r64;
-            const bool neg = isNativeNeg(tag);
-            if(r.num == 1){ setU64(r.den, neg); }
-            else { s.r64 = Rat64Data{r.den, r.num}; }
+            if(s.r64.num == 1) setU64NonZero<false>(s.r64.den);
+            else s.r64 = Rat64Data{s.r64.den, s.r64.num};
             break;
-        }
-        case Tag::BigInt: {
+        case Tag::Rat64Neg:
+            if(s.r64.num == 1) setU64NonZero<true>(s.r64.den);
+            else s.r64 = Rat64Data{s.r64.den, s.r64.num};
+            break;
+        case Tag::Zero:
+            ASSERT(false);
+            break;
+        case Tag::BigInt:
             promoteToBigRat();
             mpq_inv(&s.q, &s.q);
             break;
-        }
         case Tag::BigRat:
             mpq_inv(&s.q, &s.q);
             break;
@@ -512,7 +525,6 @@ KICAS_NOINLINE void ExactReal::mulU64ToBig(uint64_t mag, bool negative) {
 }
 
 KICAS_NOINLINE void ExactReal::mulRatU64ToBig(uint64_t num, uint64_t den, bool negative) {
-    if(isZero()) return;
     promoteToBigRat();
     mpq_t tmp;
     mpqInitSetRatU64(tmp, num, den, negative);
@@ -522,328 +534,292 @@ KICAS_NOINLINE void ExactReal::mulRatU64ToBig(uint64_t num, uint64_t den, bool n
 }
 
 // ---------------------------------------------------------------------------
-// Addition helpers
+// Static-sign addition helpers
 // ---------------------------------------------------------------------------
 
-void ExactReal::addU64(uint64_t mag, bool negative) {
-    if(mag == 0) return;
+template<bool RhsNeg>
+void ExactReal::addU64(uint64_t mag) {
+    ASSERT(mag != 0);
+    constexpr Tag same_i64 = RhsNeg ? Tag::Int64Neg : Tag::Int64Pos;
+    constexpr Tag same_r32 = RhsNeg ? Tag::Rat32Neg : Tag::Rat32Pos;
+    constexpr Tag opp_r32  = RhsNeg ? Tag::Rat32Pos : Tag::Rat32Neg;
+    constexpr Tag same_r64 = RhsNeg ? Tag::Rat64Neg : Tag::Rat64Pos;
+    constexpr Tag opp_r64  = RhsNeg ? Tag::Rat64Pos : Tag::Rat64Neg;
 
     switch(tag){
-        case Tag::Int32Pos:
-        case Tag::Int32Neg: {
+        case Tag::Zero:
+            setU64NonZero<RhsNeg>(mag);
+            return;
+        case (RhsNeg ? Tag::Int32Neg : Tag::Int32Pos): {
+            const uint64_t sum = static_cast<uint64_t>(s.u32) + mag;
+            if(sum >= mag) [[likely]] setU64NonZero<RhsNeg>(sum);
+            else setU128NonZero<RhsNeg>(1ULL, sum);
+            return;
+        }
+        case (RhsNeg ? Tag::Int32Pos : Tag::Int32Neg): {
             const uint64_t a = s.u32;
-            const bool a_neg = isNativeNeg(tag);
-            if(a_neg == negative){
-                const uint64_t sum = a + mag;
-                if(sum >= a) [[likely]] setU64(sum, a_neg);
-                else setU128(1ULL, sum, a_neg);
-            }else if(a >= mag){
-                setU64(a - mag, a_neg);
-            }else{
-                setU64(mag - a, negative);
-            }
+            if(a > mag) setU64NonZero<!RhsNeg>(a - mag);
+            else if(a < mag) setU64NonZero<RhsNeg>(mag - a);
+            else setZero();
             return;
         }
-        case Tag::Int64Pos:
-        case Tag::Int64Neg: {
+        case same_i64: {
+            const uint64_t sum = s.u64 + mag;
+            if(sum >= s.u64) [[likely]] s.u64 = sum;
+            else setU128NonZero<RhsNeg>(1ULL, sum);
+            return;
+        }
+        case (RhsNeg ? Tag::Int64Pos : Tag::Int64Neg): {
             const uint64_t a = s.u64;
-            const bool a_neg = isNativeNeg(tag);
-            if(a_neg == negative){
-                const uint64_t sum = a + mag;
-                if(sum >= a) [[likely]] s.u64 = sum;
-                else setU128(1ULL, sum, a_neg);
-            }else if(a >= mag){
-                setU64(a - mag, a_neg);
-            }else{
-                setU64(mag - a, negative);
-            }
+            if(a > mag) setU64NonZero<!RhsNeg>(a - mag);
+            else if(a < mag) setU64NonZero<RhsNeg>(mag - a);
+            else setZero();
             return;
         }
-        case Tag::Rat32Pos:
-        case Tag::Rat32Neg: {
-            const Rat32Data r = s.r32;
-            const bool a_neg = isNativeNeg(tag);
-            if(mag <= UINT32_MAX){
-                const uint64_t p = mag * static_cast<uint64_t>(r.den);
-                if(a_neg == negative){
-                    const uint64_t n = static_cast<uint64_t>(r.num) + p;
-                    if(n >= p) [[likely]] {
-                        if(n <= UINT32_MAX) [[likely]] s.r32.num = static_cast<uint32_t>(n);
-                        else setRatU64(n, r.den, a_neg);
-                    }else{
-                        setRatU128(1ULL, n, r.den, a_neg);
-                    }
-                    return;
-                }else if(r.num > p){
-                    s.r32.num = static_cast<uint32_t>(r.num - p);
-                    return;
-                }else if(r.num < p){
-                    const uint64_t d = p - r.num;
-                    if(d <= UINT32_MAX) [[likely]] {
-                        s.r32.num = static_cast<uint32_t>(d);
-                        tag = negative ? Tag::Rat32Neg : Tag::Rat32Pos;
-                    }else{
-                        setRatU64(d, r.den, negative);
-                    }
-                    return;
-                }else{
-                    setZero();
-                    return;
-                }
-            }
-            s.r64 = Rat64Data{r.num, r.den};
-            tag = a_neg ? Tag::Rat64Neg : Tag::Rat64Pos;
-            [[fallthrough]];
-        }
-        case Tag::Rat64Pos:
-        case Tag::Rat64Neg: {
-            const Rat64Data r = s.r64;
-            const bool a_neg = isNativeNeg(tag);
-            const U128 p = mulU64(mag, r.den);
-            if(a_neg == negative){
-                const uint64_t lo = p.lo + r.num;
-                const uint64_t hi = p.hi + (lo < p.lo ? 1ULL : 0ULL);
-                if(hi == 0ULL) [[likely]] { s.r64.num = lo; return; }
-                setRatU128(hi, lo, r.den, a_neg);
-                return;
-            }
-            if(p.hi == 0ULL) [[likely]] {
-                if(r.num > p.lo){ s.r64.num = r.num - p.lo; }
-                else if(r.num < p.lo){ s.r64.num = p.lo - r.num; tag = negative ? Tag::Rat64Neg : Tag::Rat64Pos; }
-                else { setZero(); }
-                return;
-            }
-            const uint64_t hi = p.hi - (p.lo < r.num ? 1ULL : 0ULL);
-            const uint64_t lo = p.lo - r.num;
-            if(hi == 0ULL){ s.r64.num = lo; tag = negative ? Tag::Rat64Neg : Tag::Rat64Pos; return; }
-            setRatU128(hi, lo, r.den, negative);
+        case same_r32:
+            addRat32IntNodeSame<RhsNeg>(mag);
             return;
-        }
+        case opp_r32:
+            addRat32IntNodeOpp<!RhsNeg>(mag);
+            return;
+        case same_r64:
+            addRat64IntNodeSame<RhsNeg>(mag);
+            return;
+        case opp_r64:
+            addRat64IntNodeOpp<!RhsNeg>(mag);
+            return;
         case Tag::BigInt:
         case Tag::BigRat:
-            addU64ToBig(mag, negative);
+            addU64ToBig(mag, RhsNeg);
             return;
     }
 }
 
-void ExactReal::addRat32(uint32_t num, uint32_t den, bool negative) {
+template<bool RhsNeg>
+void ExactReal::addRat32(uint32_t num, uint32_t den) {
     ASSERT(num >= 1 && den >= 1);
-    if(tag == Tag::Int32Pos || tag == Tag::Int32Neg){
-        const uint32_t a = s.u32;
-        if(a == 0){
+    constexpr Tag same_i32 = RhsNeg ? Tag::Int32Neg : Tag::Int32Pos;
+    constexpr Tag opp_i32  = RhsNeg ? Tag::Int32Pos : Tag::Int32Neg;
+    constexpr Tag same_r32 = RhsNeg ? Tag::Rat32Neg : Tag::Rat32Pos;
+    constexpr Tag opp_r32  = RhsNeg ? Tag::Rat32Pos : Tag::Rat32Neg;
+
+    switch(tag){
+        case Tag::Zero:
             s.r32 = Rat32Data{num, den};
-            tag = negative ? Tag::Rat32Neg : Tag::Rat32Pos;
+            tag = same_r32;
             return;
-        }
-        const bool a_neg = isNativeNeg(tag);
-        const uint64_t p = static_cast<uint64_t>(a) * static_cast<uint64_t>(den);
-        if(a_neg == negative){
+        case same_i32: {
+            const uint64_t p = static_cast<uint64_t>(s.u32) * static_cast<uint64_t>(den);
             const uint64_t n = p + num;
             if(n >= p) [[likely]] {
-                if(n <= UINT32_MAX) [[likely]] {
-                    s.r32 = Rat32Data{static_cast<uint32_t>(n), den};
-                    tag = a_neg ? Tag::Rat32Neg : Tag::Rat32Pos;
-                }else{
-                    setRatU64(n, den, a_neg);
-                }
-                return;
+                if(n <= UINT32_MAX) [[likely]] { s.r32 = Rat32Data{static_cast<uint32_t>(n), den}; tag = same_r32; }
+                else setRatU64<RhsNeg>(n, den);
+            }else{
+                setRatU128(1ULL, n, den, RhsNeg);
             }
-            setRatU128(1ULL, n, den, a_neg);
             return;
         }
-        if(p > num){
-            const uint64_t d = p - num;
-            if(d <= UINT32_MAX) [[likely]] {
-                s.r32 = Rat32Data{static_cast<uint32_t>(d), den};
-                tag = a_neg ? Tag::Rat32Neg : Tag::Rat32Pos;
+        case opp_i32: {
+            const uint64_t p = static_cast<uint64_t>(s.u32) * static_cast<uint64_t>(den);
+            if(p > num){
+                const uint64_t d = p - num;
+                if(d <= UINT32_MAX) [[likely]] { s.r32 = Rat32Data{static_cast<uint32_t>(d), den}; tag = opp_r32; }
+                else setRatU64<!RhsNeg>(d, den);
+            }else if(p < num){
+                s.r32 = Rat32Data{static_cast<uint32_t>(num - p), den};
+                tag = same_r32;
             }else{
-                setRatU64(d, den, a_neg);
+                setZero();
             }
-        }else if(p < num){
-            s.r32 = Rat32Data{static_cast<uint32_t>(num - p), den};
-            tag = negative ? Tag::Rat32Neg : Tag::Rat32Pos;
-        }else{
-            setZero();
+            return;
         }
-        return;
-    }
-    if(tag == Tag::Rat32Pos || tag == Tag::Rat32Neg){
-        const Rat32Data a = s.r32;
-        const bool a_neg = isNativeNeg(tag);
-        if(a.den == den){
-            if(a_neg == negative){
+        case same_r32: {
+            const Rat32Data a = s.r32;
+            if(a.den == den){
                 const uint64_t sum = static_cast<uint64_t>(a.num) + num;
                 if(sum <= UINT32_MAX) [[likely]] { s.r32.num = static_cast<uint32_t>(sum); return; }
-                setRatU64(sum, den, a_neg);
+                setRatU64<RhsNeg>(sum, den);
                 return;
             }
-            if(a.num > num){ s.r32.num = a.num - num; }
-            else if(a.num < num){ s.r32.num = num - a.num; tag = negative ? Tag::Rat32Neg : Tag::Rat32Pos; }
-            else { setZero(); }
-            return;
-        }
-        const uint64_t p1 = static_cast<uint64_t>(a.num) * static_cast<uint64_t>(den);
-        const uint64_t p2 = static_cast<uint64_t>(num) * static_cast<uint64_t>(a.den);
-        const uint64_t d = static_cast<uint64_t>(a.den) * static_cast<uint64_t>(den);
-        if(a_neg == negative){
+            const uint64_t p1 = static_cast<uint64_t>(a.num) * static_cast<uint64_t>(den);
+            const uint64_t p2 = static_cast<uint64_t>(num) * static_cast<uint64_t>(a.den);
             const uint64_t n = p1 + p2;
+            const uint64_t d = static_cast<uint64_t>(a.den) * static_cast<uint64_t>(den);
             if(n >= p1) [[likely]] {
                 if(((n | d) >> 32) == 0ULL) [[likely]] {
                     s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
                     return;
                 }
-                setRatU64(n, d, a_neg);
+                setRatU64<RhsNeg>(n, d);
                 return;
             }
-            setRatU128(1ULL, n, d, a_neg);
+            setRatU128(1ULL, n, d, RhsNeg);
             return;
         }
-        if(p1 == p2){ setZero(); return; }
-        const bool res_neg = (p1 > p2) ? a_neg : negative;
-        const uint64_t n = (p1 > p2) ? (p1 - p2) : (p2 - p1);
-        if(((n | d) >> 32) == 0ULL) [[likely]] {
-            s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
-            tag = res_neg ? Tag::Rat32Neg : Tag::Rat32Pos;
-            return;
-        }
-        setRatU64(n, d, res_neg);
-        return;
-    }
-    addRat64(num, den, negative);
-}
-
-void ExactReal::addRat64(uint64_t num, uint64_t den, bool negative) {
-    ASSERT(num >= 1 && den >= 1);
-    switch(tag){
-        case Tag::Int32Pos:
-        case Tag::Int32Neg: {
-            const uint64_t a = s.u32;
-            if(a == 0){ setRatU64Unreduced(num, den, negative); return; }
-            const bool a_neg = isNativeNeg(tag);
-            const U128 p = mulU64(a, den);
-            if(a_neg == negative){
-                const uint64_t lo = p.lo + num;
-                const uint64_t hi = p.hi + (lo < p.lo ? 1ULL : 0ULL);
-                if(hi == 0ULL) [[likely]] setRatU64Unreduced(lo, den, a_neg);
-                else setRatU128(hi, lo, den, a_neg);
-                return;
-            }
-            if(p.hi == 0ULL) [[likely]] {
-                if(p.lo > num) setRatU64Unreduced(p.lo - num, den, a_neg);
-                else if(p.lo < num) setRatU64Unreduced(num - p.lo, den, negative);
-                else setZero();
-                return;
-            }
-            const uint64_t hi = p.hi - (p.lo < num ? 1ULL : 0ULL);
-            const uint64_t lo = p.lo - num;
-            if(hi == 0ULL) setRatU64Unreduced(lo, den, a_neg);
-            else setRatU128(hi, lo, den, a_neg);
-            return;
-        }
-        case Tag::Int64Pos:
-        case Tag::Int64Neg: {
-            const uint64_t a = s.u64;
-            const bool a_neg = isNativeNeg(tag);
-            const U128 p = mulU64(a, den);
-            if(a_neg == negative){
-                const uint64_t lo = p.lo + num;
-                const uint64_t hi = p.hi + (lo < p.lo ? 1ULL : 0ULL);
-                if(hi == 0ULL) [[likely]] setRatU64Unreduced(lo, den, a_neg);
-                else setRatU128(hi, lo, den, a_neg);
-                return;
-            }
-            if(p.hi == 0ULL) [[likely]] {
-                if(p.lo > num) setRatU64Unreduced(p.lo - num, den, a_neg);
-                else if(p.lo < num) setRatU64Unreduced(num - p.lo, den, negative);
-                else setZero();
-                return;
-            }
-            const uint64_t hi = p.hi - (p.lo < num ? 1ULL : 0ULL);
-            const uint64_t lo = p.lo - num;
-            if(hi == 0ULL) setRatU64Unreduced(lo, den, a_neg);
-            else setRatU128(hi, lo, den, a_neg);
-            return;
-        }
-        case Tag::Rat32Pos:
-        case Tag::Rat32Neg:
-            s.r64 = Rat64Data{s.r32.num, s.r32.den};
-            tag = isNativeNeg(tag) ? Tag::Rat64Neg : Tag::Rat64Pos;
-            [[fallthrough]];
-        case Tag::Rat64Pos:
-        case Tag::Rat64Neg: {
-            const Rat64Data a = s.r64;
-            const bool a_neg = isNativeNeg(tag);
+        case opp_r32: {
+            const Rat32Data a = s.r32;
             if(a.den == den){
-                if(a_neg == negative){
-                    const uint64_t sum = a.num + num;
-                    if(sum >= a.num) [[likely]] { s.r64.num = sum; return; }
-                    setRatU128(1ULL, sum, den, a_neg);
-                    return;
-                }
-                if(a.num > num){ s.r64.num = a.num - num; }
-                else if(a.num < num){ s.r64.num = num - a.num; tag = negative ? Tag::Rat64Neg : Tag::Rat64Pos; }
+                if(a.num > num){ s.r32.num = a.num - num; }
+                else if(a.num < num){ s.r32.num = num - a.num; tag = same_r32; }
                 else { setZero(); }
                 return;
             }
-
-            // Fast unreduced path: zero GCD if products fit in 64-bit.
-            const U128 new_den_128 = mulU64(a.den, den);
-            if(new_den_128.hi == 0ULL){
-                if(a_neg == negative){
-                    const U64Checked res = tryAddProductsU64(a.num, den, num, a.den);
-                    if(res.ok){ setRatU64Unreduced(res.val, new_den_128.lo, a_neg); return; }
-                }else{
-                    const U64SignedChecked res = trySubProductsU64(a.num, den, num, a.den, a_neg);
-                    if(res.ok){ setRatU64Unreduced(res.val, new_den_128.lo, res.neg); return; }
-                }
+            const uint64_t p1 = static_cast<uint64_t>(a.num) * static_cast<uint64_t>(den);
+            const uint64_t p2 = static_cast<uint64_t>(num) * static_cast<uint64_t>(a.den);
+            const uint64_t d = static_cast<uint64_t>(a.den) * static_cast<uint64_t>(den);
+            if(p1 > p2){
+                const uint64_t n = p1 - p2;
+                if(((n | d) >> 32) == 0ULL) [[likely]] s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
+                else setRatU64<!RhsNeg>(n, d);
+            }else if(p1 < p2){
+                const uint64_t n = p2 - p1;
+                if(((n | d) >> 32) == 0ULL) [[likely]] { s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)}; tag = same_r32; }
+                else setRatU64<RhsNeg>(n, d);
+            }else{
+                setZero();
             }
+            return;
+        }
+        default:
+            addRat64<RhsNeg>(num, den);
+            return;
+    }
+}
 
-            // Overflow: reduce `a` first, then reduce by `gcd(a.den, den)` before promoting to BigRat.
-            reduce();
-            if(tag != Tag::Rat64Pos && tag != Tag::Rat64Neg){
-                addRat64(num, den, negative);
+template<bool RhsNeg>
+void ExactReal::addRat64(uint64_t num, uint64_t den) {
+    ASSERT(num >= 1 && den >= 1);
+    constexpr Tag same_i32 = RhsNeg ? Tag::Int32Neg : Tag::Int32Pos;
+    constexpr Tag opp_i32  = RhsNeg ? Tag::Int32Pos : Tag::Int32Neg;
+    constexpr Tag same_i64 = RhsNeg ? Tag::Int64Neg : Tag::Int64Pos;
+    constexpr Tag opp_i64  = RhsNeg ? Tag::Int64Pos : Tag::Int64Neg;
+    constexpr Tag same_r32 = RhsNeg ? Tag::Rat32Neg : Tag::Rat32Pos;
+    constexpr Tag opp_r32  = RhsNeg ? Tag::Rat32Pos : Tag::Rat32Neg;
+    constexpr Tag same_r64 = RhsNeg ? Tag::Rat64Neg : Tag::Rat64Pos;
+    constexpr Tag opp_r64  = RhsNeg ? Tag::Rat64Pos : Tag::Rat64Neg;
+
+    switch(tag){
+        case Tag::Zero:
+            setRatU64Unreduced<RhsNeg>(num, den);
+            return;
+        case same_i32:
+            s.u64 = s.u32;
+            tag = same_i64;
+            [[fallthrough]];
+        case same_i64: {
+            const U128 p = mulU64(s.u64, den);
+            const uint64_t lo = p.lo + num;
+            const uint64_t hi = p.hi + (lo < p.lo ? 1ULL : 0ULL);
+            if(hi == 0ULL) [[likely]] setRatU64Unreduced<RhsNeg>(lo, den);
+            else setRatU128(hi, lo, den, RhsNeg);
+            return;
+        }
+        case opp_i32:
+            s.u64 = s.u32;
+            tag = opp_i64;
+            [[fallthrough]];
+        case opp_i64: {
+            const U128 p = mulU64(s.u64, den);
+            if(p.hi == 0ULL) [[likely]] {
+                if(p.lo > num) setRatU64Unreduced<!RhsNeg>(p.lo - num, den);
+                else if(p.lo < num) setRatU64Unreduced<RhsNeg>(num - p.lo, den);
+                else setZero();
                 return;
             }
+            const uint64_t hi = p.hi - (p.lo < num ? 1ULL : 0ULL);
+            const uint64_t lo = p.lo - num;
+            if(hi == 0ULL) setRatU64Unreduced<!RhsNeg>(lo, den);
+            else setRatU128(hi, lo, den, !RhsNeg);
+            return;
+        }
+        case same_r32:
+            s.r64 = Rat64Data{s.r32.num, s.r32.den};
+            tag = same_r64;
+            [[fallthrough]];
+        case same_r64: {
+            const Rat64Data a = s.r64;
+            if(a.den == den){
+                const uint64_t sum = a.num + num;
+                if(sum >= a.num) [[likely]] { s.r64.num = sum; return; }
+                setRatU128(1ULL, sum, den, RhsNeg);
+                return;
+            }
+            const U128 new_den_128 = mulU64(a.den, den);
+            if(new_den_128.hi == 0ULL){
+                const U64Checked res = tryAddProductsU64(a.num, den, num, a.den);
+                if(res.ok){ setRatU64Unreduced<RhsNeg>(res.val, new_den_128.lo); return; }
+            }
+            reduce();
+            if(tag != same_r64){ addRat64<RhsNeg>(num, den); return; }
             const Rat64Data ra = s.r64;
             const uint64_t g = std::gcd(ra.den, den);
             const uint64_t a_den_g = ra.den / g;
             const uint64_t b_den_g = den / g;
-            uint64_t new_num = 0;
-            bool res_neg = a_neg;
-            bool ok = false;
-            if(a_neg == negative){
-                const U64Checked res = tryAddProductsU64(ra.num, b_den_g, num, a_den_g);
-                new_num = res.val;
-                ok = res.ok;
-            }else{
-                const U64SignedChecked res = trySubProductsU64(ra.num, b_den_g, num, a_den_g, a_neg);
-                new_num = res.val;
-                res_neg = res.neg;
-                ok = res.ok;
+            const U64Checked res = tryAddProductsU64(ra.num, b_den_g, num, a_den_g);
+            if(res.ok){
+                uint64_t new_num = res.val;
+                const uint64_t g2 = std::gcd(new_num, g);
+                if(g2 != 1) new_num /= g2;
+                const uint64_t den_div_g2 = (g2 == 1) ? den : (den / g2);
+                const U128 red_den = mulU64(a_den_g, den_div_g2);
+                if(red_den.hi == 0ULL){ setRatU64Unreduced<RhsNeg>(new_num, red_den.lo); return; }
             }
-            if(ok){
+            addRatU64ToBig(num, den, RhsNeg);
+            return;
+        }
+        case opp_r32:
+            s.r64 = Rat64Data{s.r32.num, s.r32.den};
+            tag = opp_r64;
+            [[fallthrough]];
+        case opp_r64: {
+            const Rat64Data a = s.r64;
+            if(a.den == den){
+                if(a.num > num){ s.r64.num = a.num - num; }
+                else if(a.num < num){ s.r64.num = num - a.num; tag = same_r64; }
+                else { setZero(); }
+                return;
+            }
+            const U128 new_den_128 = mulU64(a.den, den);
+            if(new_den_128.hi == 0ULL){
+                const U64SignedChecked res = trySubProductsU64(a.num, den, num, a.den, !RhsNeg);
+                if(res.ok){
+                    if(res.neg) setRatU64Unreduced<true>(res.val, new_den_128.lo);
+                    else setRatU64Unreduced<false>(res.val, new_den_128.lo);
+                    return;
+                }
+            }
+            reduce();
+            if(tag != opp_r64){ addRat64<RhsNeg>(num, den); return; }
+            const Rat64Data ra = s.r64;
+            const uint64_t g = std::gcd(ra.den, den);
+            const uint64_t a_den_g = ra.den / g;
+            const uint64_t b_den_g = den / g;
+            const U64SignedChecked res = trySubProductsU64(ra.num, b_den_g, num, a_den_g, !RhsNeg);
+            if(res.ok){
+                uint64_t new_num = res.val;
                 if(new_num == 0){ setZero(); return; }
                 const uint64_t g2 = std::gcd(new_num, g);
                 if(g2 != 1) new_num /= g2;
                 const uint64_t den_div_g2 = (g2 == 1) ? den : (den / g2);
                 const U128 red_den = mulU64(a_den_g, den_div_g2);
                 if(red_den.hi == 0ULL){
-                    setRatU64Unreduced(new_num, red_den.lo, res_neg);
+                    if(res.neg) setRatU64Unreduced<true>(new_num, red_den.lo);
+                    else setRatU64Unreduced<false>(new_num, red_den.lo);
                     return;
                 }
             }
-            addRatU64ToBig(num, den, negative);
+            addRatU64ToBig(num, den, RhsNeg);
             return;
         }
         case Tag::BigInt:
         case Tag::BigRat:
-            addRatU64ToBig(num, den, negative);
+            addRatU64ToBig(num, den, RhsNeg);
             return;
     }
 }
 
 void ExactReal::addBigInt(const __mpz_struct& rhs) {
-    if(tag == Tag::Int32Pos || tag == Tag::Int32Neg ||
+    if(tag == Tag::Zero || tag == Tag::Int32Pos || tag == Tag::Int32Neg ||
        tag == Tag::Int64Pos || tag == Tag::Int64Neg || tag == Tag::BigInt){
         promoteToBigInt();
         mpz_add(&s.z, &s.z, &rhs);
@@ -863,11 +839,35 @@ void ExactReal::addBigRat(const __mpq_struct& rhs) {
 }
 
 // ---------------------------------------------------------------------------
-// ExactReal::add / ExactReal::sub (10 x 10 single-switch double dispatch)
+// ExactReal::add / ExactReal::sub (11 x 11 single-switch double dispatch)
 // ---------------------------------------------------------------------------
 
 void ExactReal::add(const ExactReal& rhs) {
     switch(tagPair(tag, rhs.tag)){
+        // ---- Zero rhs ----
+        case tagPair(Tag::Int32Pos, Tag::Zero):
+        case tagPair(Tag::Int32Neg, Tag::Zero):
+        case tagPair(Tag::Rat32Pos, Tag::Zero):
+        case tagPair(Tag::Rat32Neg, Tag::Zero):
+        case tagPair(Tag::Int64Pos, Tag::Zero):
+        case tagPair(Tag::Int64Neg, Tag::Zero):
+        case tagPair(Tag::Rat64Pos, Tag::Zero):
+        case tagPair(Tag::Rat64Neg, Tag::Zero):
+        case tagPair(Tag::Zero,     Tag::Zero):
+        case tagPair(Tag::BigInt,   Tag::Zero):
+        case tagPair(Tag::BigRat,   Tag::Zero):
+            return;
+
+        // ---- Zero lhs ----
+        case tagPair(Tag::Zero, Tag::Int32Pos): s.u32 = rhs.s.u32; tag = Tag::Int32Pos; return;
+        case tagPair(Tag::Zero, Tag::Int32Neg): s.u32 = rhs.s.u32; tag = Tag::Int32Neg; return;
+        case tagPair(Tag::Zero, Tag::Rat32Pos): s.r32 = rhs.s.r32; tag = Tag::Rat32Pos; return;
+        case tagPair(Tag::Zero, Tag::Rat32Neg): s.r32 = rhs.s.r32; tag = Tag::Rat32Neg; return;
+        case tagPair(Tag::Zero, Tag::Int64Pos): s.u64 = rhs.s.u64; tag = Tag::Int64Pos; return;
+        case tagPair(Tag::Zero, Tag::Int64Neg): s.u64 = rhs.s.u64; tag = Tag::Int64Neg; return;
+        case tagPair(Tag::Zero, Tag::Rat64Pos): s.r64 = rhs.s.r64; tag = Tag::Rat64Pos; return;
+        case tagPair(Tag::Zero, Tag::Rat64Neg): s.r64 = rhs.s.r64; tag = Tag::Rat64Neg; return;
+
         // ---- Int32 + Int32 ----
         case tagPair(Tag::Int32Pos, Tag::Int32Pos): {
             const uint64_t sum = static_cast<uint64_t>(s.u32) + rhs.s.u32;
@@ -882,34 +882,38 @@ void ExactReal::add(const ExactReal& rhs) {
             return;
         }
         case tagPair(Tag::Int32Pos, Tag::Int32Neg):
-            if(s.u32 >= rhs.s.u32) s.u32 -= rhs.s.u32;
-            else { s.u32 = rhs.s.u32 - s.u32; tag = Tag::Int32Neg; }
+            if(s.u32 > rhs.s.u32) s.u32 -= rhs.s.u32;
+            else if(s.u32 < rhs.s.u32){ s.u32 = rhs.s.u32 - s.u32; tag = Tag::Int32Neg; }
+            else setZero();
             return;
         case tagPair(Tag::Int32Neg, Tag::Int32Pos):
             if(s.u32 > rhs.s.u32) s.u32 -= rhs.s.u32;
-            else { s.u32 = rhs.s.u32 - s.u32; tag = Tag::Int32Pos; }
+            else if(s.u32 < rhs.s.u32){ s.u32 = rhs.s.u32 - s.u32; tag = Tag::Int32Pos; }
+            else setZero();
             return;
 
-        // ---- Int64 + Int64 / Int32 ----
+        // ---- Int64 + Int64 ----
         case tagPair(Tag::Int64Pos, Tag::Int64Pos): {
             const uint64_t sum = s.u64 + rhs.s.u64;
             if(sum >= s.u64) [[likely]] s.u64 = sum;
-            else setU128(1ULL, sum, false);
+            else setU128NonZero<false>(1ULL, sum);
             return;
         }
         case tagPair(Tag::Int64Neg, Tag::Int64Neg): {
             const uint64_t sum = s.u64 + rhs.s.u64;
             if(sum >= s.u64) [[likely]] s.u64 = sum;
-            else setU128(1ULL, sum, true);
+            else setU128NonZero<true>(1ULL, sum);
             return;
         }
         case tagPair(Tag::Int64Pos, Tag::Int64Neg):
-            if(s.u64 >= rhs.s.u64) setU64(s.u64 - rhs.s.u64, false);
-            else setU64(rhs.s.u64 - s.u64, true);
+            if(s.u64 > rhs.s.u64) setU64NonZero<false>(s.u64 - rhs.s.u64);
+            else if(s.u64 < rhs.s.u64) setU64NonZero<true>(rhs.s.u64 - s.u64);
+            else setZero();
             return;
         case tagPair(Tag::Int64Neg, Tag::Int64Pos):
-            if(s.u64 >= rhs.s.u64) setU64(s.u64 - rhs.s.u64, true);
-            else setU64(rhs.s.u64 - s.u64, false);
+            if(s.u64 > rhs.s.u64) setU64NonZero<true>(s.u64 - rhs.s.u64);
+            else if(s.u64 < rhs.s.u64) setU64NonZero<false>(rhs.s.u64 - s.u64);
+            else setZero();
             return;
 
         // ---- Remaining native Int rhs ----
@@ -921,7 +925,7 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Rat64Neg, Tag::Int32Pos):
         case tagPair(Tag::BigInt,   Tag::Int32Pos):
         case tagPair(Tag::BigRat,   Tag::Int32Pos):
-            addU64(rhs.s.u32, false);
+            addU64<false>(rhs.s.u32);
             return;
         case tagPair(Tag::Int64Pos, Tag::Int32Neg):
         case tagPair(Tag::Int64Neg, Tag::Int32Neg):
@@ -931,7 +935,7 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Rat64Neg, Tag::Int32Neg):
         case tagPair(Tag::BigInt,   Tag::Int32Neg):
         case tagPair(Tag::BigRat,   Tag::Int32Neg):
-            addU64(rhs.s.u32, true);
+            addU64<true>(rhs.s.u32);
             return;
         case tagPair(Tag::Int32Pos, Tag::Int64Pos):
         case tagPair(Tag::Int32Neg, Tag::Int64Pos):
@@ -941,7 +945,7 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Rat64Neg, Tag::Int64Pos):
         case tagPair(Tag::BigInt,   Tag::Int64Pos):
         case tagPair(Tag::BigRat,   Tag::Int64Pos):
-            addU64(rhs.s.u64, false);
+            addU64<false>(rhs.s.u64);
             return;
         case tagPair(Tag::Int32Pos, Tag::Int64Neg):
         case tagPair(Tag::Int32Neg, Tag::Int64Neg):
@@ -951,7 +955,7 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Rat64Neg, Tag::Int64Neg):
         case tagPair(Tag::BigInt,   Tag::Int64Neg):
         case tagPair(Tag::BigRat,   Tag::Int64Neg):
-            addU64(rhs.s.u64, true);
+            addU64<true>(rhs.s.u64);
             return;
 
         // ---- Rat32 rhs ----
@@ -959,13 +963,13 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Int32Neg, Tag::Rat32Pos):
         case tagPair(Tag::Rat32Pos, Tag::Rat32Pos):
         case tagPair(Tag::Rat32Neg, Tag::Rat32Pos):
-            addRat32(rhs.s.r32.num, rhs.s.r32.den, false);
+            addRat32<false>(rhs.s.r32.num, rhs.s.r32.den);
             return;
         case tagPair(Tag::Int32Pos, Tag::Rat32Neg):
         case tagPair(Tag::Int32Neg, Tag::Rat32Neg):
         case tagPair(Tag::Rat32Pos, Tag::Rat32Neg):
         case tagPair(Tag::Rat32Neg, Tag::Rat32Neg):
-            addRat32(rhs.s.r32.num, rhs.s.r32.den, true);
+            addRat32<true>(rhs.s.r32.num, rhs.s.r32.den);
             return;
         case tagPair(Tag::Int64Pos, Tag::Rat32Pos):
         case tagPair(Tag::Int64Neg, Tag::Rat32Pos):
@@ -973,7 +977,7 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Rat64Neg, Tag::Rat32Pos):
         case tagPair(Tag::BigInt,   Tag::Rat32Pos):
         case tagPair(Tag::BigRat,   Tag::Rat32Pos):
-            addRat64(rhs.s.r32.num, rhs.s.r32.den, false);
+            addRat64<false>(rhs.s.r32.num, rhs.s.r32.den);
             return;
         case tagPair(Tag::Int64Pos, Tag::Rat32Neg):
         case tagPair(Tag::Int64Neg, Tag::Rat32Neg):
@@ -981,7 +985,7 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Rat64Neg, Tag::Rat32Neg):
         case tagPair(Tag::BigInt,   Tag::Rat32Neg):
         case tagPair(Tag::BigRat,   Tag::Rat32Neg):
-            addRat64(rhs.s.r32.num, rhs.s.r32.den, true);
+            addRat64<true>(rhs.s.r32.num, rhs.s.r32.den);
             return;
 
         // ---- Rat64 rhs ----
@@ -995,7 +999,7 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Rat64Neg, Tag::Rat64Pos):
         case tagPair(Tag::BigInt,   Tag::Rat64Pos):
         case tagPair(Tag::BigRat,   Tag::Rat64Pos):
-            addRat64(rhs.s.r64.num, rhs.s.r64.den, false);
+            addRat64<false>(rhs.s.r64.num, rhs.s.r64.den);
             return;
         case tagPair(Tag::Int32Pos, Tag::Rat64Neg):
         case tagPair(Tag::Int32Neg, Tag::Rat64Neg):
@@ -1007,10 +1011,11 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::Rat64Neg, Tag::Rat64Neg):
         case tagPair(Tag::BigInt,   Tag::Rat64Neg):
         case tagPair(Tag::BigRat,   Tag::Rat64Neg):
-            addRat64(rhs.s.r64.num, rhs.s.r64.den, true);
+            addRat64<true>(rhs.s.r64.num, rhs.s.r64.den);
             return;
 
         // ---- BigInt / BigRat rhs ----
+        case tagPair(Tag::Zero,     Tag::BigInt):
         case tagPair(Tag::Int32Pos, Tag::BigInt):
         case tagPair(Tag::Int32Neg, Tag::BigInt):
         case tagPair(Tag::Int64Pos, Tag::BigInt):
@@ -1026,6 +1031,7 @@ void ExactReal::add(const ExactReal& rhs) {
         case tagPair(Tag::BigRat,   Tag::BigInt):
             addBigInt(rhs.s.z);
             return;
+        case tagPair(Tag::Zero,     Tag::BigRat):
         case tagPair(Tag::Int32Pos, Tag::BigRat):
         case tagPair(Tag::Int32Neg, Tag::BigRat):
         case tagPair(Tag::Rat32Pos, Tag::BigRat):
@@ -1046,220 +1052,273 @@ void ExactReal::add(const ExactReal& rhs) {
 }
 
 void ExactReal::sub(const ExactReal& rhs) {
-    if(rhs.tag < Tag::BigInt){
-        switch(rhs.tag){
-            case Tag::Int32Pos: addU64(rhs.s.u32, true); return;
-            case Tag::Int32Neg: addU64(rhs.s.u32, false); return;
-            case Tag::Rat32Pos: addRat32(rhs.s.r32.num, rhs.s.r32.den, true); return;
-            case Tag::Rat32Neg: addRat32(rhs.s.r32.num, rhs.s.r32.den, false); return;
-            case Tag::Int64Pos: addU64(rhs.s.u64, true); return;
-            case Tag::Int64Neg: addU64(rhs.s.u64, false); return;
-            case Tag::Rat64Pos: addRat64(rhs.s.r64.num, rhs.s.r64.den, true); return;
-            case Tag::Rat64Neg: addRat64(rhs.s.r64.num, rhs.s.r64.den, false); return;
-            default: break;
-        }
+    switch(rhs.tag){
+        case Tag::Zero:     return;
+        case Tag::Int32Pos: addU64<true>(rhs.s.u32); return;
+        case Tag::Int32Neg: addU64<false>(rhs.s.u32); return;
+        case Tag::Rat32Pos: addRat32<true>(rhs.s.r32.num, rhs.s.r32.den); return;
+        case Tag::Rat32Neg: addRat32<false>(rhs.s.r32.num, rhs.s.r32.den); return;
+        case Tag::Int64Pos: addU64<true>(rhs.s.u64); return;
+        case Tag::Int64Neg: addU64<false>(rhs.s.u64); return;
+        case Tag::Rat64Pos: addRat64<true>(rhs.s.r64.num, rhs.s.r64.den); return;
+        case Tag::Rat64Neg: addRat64<false>(rhs.s.r64.num, rhs.s.r64.den); return;
+        case Tag::BigInt:
+            if(tag == Tag::Zero || tag == Tag::Int32Pos || tag == Tag::Int32Neg ||
+               tag == Tag::Int64Pos || tag == Tag::Int64Neg || tag == Tag::BigInt){
+                promoteToBigInt();
+                mpz_sub(&s.z, &s.z, &rhs.s.z);
+            }else{
+                subBigIntFromRat(rhs.s.z);
+            }
+            return;
+        case Tag::BigRat:
+            promoteToBigRat();
+            mpq_sub(&s.q, &s.q, &rhs.s.q);
+            return;
     }
-    if(rhs.tag == Tag::BigInt){
-        if(tag == Tag::Int32Pos || tag == Tag::Int32Neg ||
-           tag == Tag::Int64Pos || tag == Tag::Int64Neg || tag == Tag::BigInt){
-            promoteToBigInt();
-            mpz_sub(&s.z, &s.z, &rhs.s.z);
-        }else{
-            subBigIntFromRat(rhs.s.z);
-        }
-        return;
-    }
-    promoteToBigRat();
-    mpq_sub(&s.q, &s.q, &rhs.s.q);
 }
 
 // ---------------------------------------------------------------------------
-// Multiplication
+// Static-sign multiplication helpers (nonzero operands can never shrink to 0)
 // ---------------------------------------------------------------------------
 
-void ExactReal::mulU64Mag(uint64_t mag, bool negative) {
-    if(mag == 0){
-        destroyBig();
-        setZero();
-        return;
-    }
+template<bool RhsNeg>
+void ExactReal::mulU64Mag(uint64_t mag) {
+    ASSERT(mag != 0);
+    if(tag == Tag::Zero) return;
     if(mag == 1){
-        if(negative) negate();
+        if constexpr(RhsNeg) negate();
         return;
     }
 
+    constexpr Tag same_i32 = RhsNeg ? Tag::Int32Neg : Tag::Int32Pos;
+    constexpr Tag opp_i32  = RhsNeg ? Tag::Int32Pos : Tag::Int32Neg;
+    constexpr Tag same_i64 = RhsNeg ? Tag::Int64Neg : Tag::Int64Pos;
+    constexpr Tag opp_i64  = RhsNeg ? Tag::Int64Pos : Tag::Int64Neg;
+    constexpr Tag same_r32 = RhsNeg ? Tag::Rat32Neg : Tag::Rat32Pos;
+    constexpr Tag opp_r32  = RhsNeg ? Tag::Rat32Pos : Tag::Rat32Neg;
+    constexpr Tag same_r64 = RhsNeg ? Tag::Rat64Neg : Tag::Rat64Pos;
+    constexpr Tag opp_r64  = RhsNeg ? Tag::Rat64Pos : Tag::Rat64Neg;
+
     switch(tag){
-        case Tag::Int32Pos:
-        case Tag::Int32Neg: {
-            const uint64_t a = s.u32;
-            if(a == 0) return;
-            const bool res_neg = isNativeNeg(tag) != negative;
-            if(mag <= UINT32_MAX){
-                setU64(a * mag, res_neg);
-                return;
-            }
-            const U128 p = mulU64(a, mag);
-            setU128(p.hi, p.lo, res_neg);
+        case same_i32: {
+            if(mag <= UINT32_MAX){ setU64NonZero<false>(static_cast<uint64_t>(s.u32) * mag); return; }
+            const U128 p = mulU64(s.u32, mag);
+            setU128NonZero<false>(p.hi, p.lo);
             return;
         }
-        case Tag::Int64Pos:
-        case Tag::Int64Neg: {
-            const bool res_neg = isNativeNeg(tag) != negative;
+        case opp_i32: {
+            if(mag <= UINT32_MAX){ setU64NonZero<true>(static_cast<uint64_t>(s.u32) * mag); return; }
+            const U128 p = mulU64(s.u32, mag);
+            setU128NonZero<true>(p.hi, p.lo);
+            return;
+        }
+        case same_i64: {
             const U128 p = mulU64(s.u64, mag);
-            setU128(p.hi, p.lo, res_neg);
+            setU128NonZero<false>(p.hi, p.lo);
             return;
         }
-        case Tag::Rat32Pos:
-        case Tag::Rat32Neg: {
+        case opp_i64: {
+            const U128 p = mulU64(s.u64, mag);
+            setU128NonZero<true>(p.hi, p.lo);
+            return;
+        }
+        case same_r32: {
             const Rat32Data r = s.r32;
-            const bool res_neg = isNativeNeg(tag) != negative;
             if(mag <= UINT32_MAX){
-                const uint64_t new_num = static_cast<uint64_t>(r.num) * mag;
-                if(new_num <= UINT32_MAX) [[likely]] {
-                    s.r32.num = static_cast<uint32_t>(new_num);
-                    tag = res_neg ? Tag::Rat32Neg : Tag::Rat32Pos;
-                }else{
-                    setRatU64(new_num, r.den, res_neg);
-                }
+                const uint64_t n = static_cast<uint64_t>(r.num) * mag;
+                if(n <= UINT32_MAX) [[likely]] { s.r32.num = static_cast<uint32_t>(n); tag = Tag::Rat32Pos; }
+                else setRatU64<false>(n, r.den);
                 return;
             }
             s.r64 = Rat64Data{r.num, r.den};
-            tag = isNativeNeg(tag) ? Tag::Rat64Neg : Tag::Rat64Pos;
+            tag = same_r64;
             [[fallthrough]];
         }
-        case Tag::Rat64Pos:
-        case Tag::Rat64Neg: {
+        case same_r64: {
             const Rat64Data r = s.r64;
-            const bool res_neg = isNativeNeg(tag) != negative;
             const U128 p = mulU64(r.num, mag);
-            if(p.hi == 0ULL) [[likely]] {
-                s.r64.num = p.lo;
-                tag = res_neg ? Tag::Rat64Neg : Tag::Rat64Pos;
-                return;
-            }
+            if(p.hi == 0ULL) [[likely]] { s.r64.num = p.lo; tag = Tag::Rat64Pos; return; }
             const uint64_t g = std::gcd(mag, r.den);
-            const uint64_t new_den = r.den / g;
             const U128 p_red = mulU64(r.num, mag / g);
-            if(p_red.hi == 0ULL){
-                setRatU64Unreduced(p_red.lo, new_den, res_neg);
-                return;
-            }
-            mulU64ToBig(mag, negative);
+            if(p_red.hi == 0ULL){ setRatU64Unreduced<false>(p_red.lo, r.den / g); return; }
+            mulU64ToBig(mag, RhsNeg);
             return;
         }
+        case opp_r32: {
+            const Rat32Data r = s.r32;
+            if(mag <= UINT32_MAX){
+                const uint64_t n = static_cast<uint64_t>(r.num) * mag;
+                if(n <= UINT32_MAX) [[likely]] { s.r32.num = static_cast<uint32_t>(n); tag = Tag::Rat32Neg; }
+                else setRatU64<true>(n, r.den);
+                return;
+            }
+            s.r64 = Rat64Data{r.num, r.den};
+            tag = opp_r64;
+            [[fallthrough]];
+        }
+        case opp_r64: {
+            const Rat64Data r = s.r64;
+            const U128 p = mulU64(r.num, mag);
+            if(p.hi == 0ULL) [[likely]] { s.r64.num = p.lo; tag = Tag::Rat64Neg; return; }
+            const uint64_t g = std::gcd(mag, r.den);
+            const U128 p_red = mulU64(r.num, mag / g);
+            if(p_red.hi == 0ULL){ setRatU64Unreduced<true>(p_red.lo, r.den / g); return; }
+            mulU64ToBig(mag, RhsNeg);
+            return;
+        }
+        case Tag::Zero:
+            return;
         case Tag::BigInt:
         case Tag::BigRat:
-            mulU64ToBig(mag, negative);
+            mulU64ToBig(mag, RhsNeg);
             return;
     }
 }
 
-void ExactReal::mulRat32(uint32_t num, uint32_t den, bool negative) {
+template<bool RhsNeg>
+void ExactReal::mulRat32(uint32_t num, uint32_t den) {
     ASSERT(num >= 1 && den >= 1);
-    if(tag == Tag::Int32Pos || tag == Tag::Int32Neg){
-        const uint32_t v = s.u32;
-        if(v == 0) return;
-        const bool res_neg = isNativeNeg(tag) != negative;
-        const uint64_t new_num = static_cast<uint64_t>(v) * static_cast<uint64_t>(num);
-        if(new_num <= UINT32_MAX) [[likely]] {
-            s.r32 = Rat32Data{static_cast<uint32_t>(new_num), den};
-            tag = res_neg ? Tag::Rat32Neg : Tag::Rat32Pos;
-        }else{
-            setRatU64(new_num, den, res_neg);
-        }
-        return;
-    }
-    if(tag == Tag::Rat32Pos || tag == Tag::Rat32Neg){
-        const Rat32Data a = s.r32;
-        const bool res_neg = isNativeNeg(tag) != negative;
-        const uint64_t new_num = static_cast<uint64_t>(a.num) * static_cast<uint64_t>(num);
-        const uint64_t new_den = static_cast<uint64_t>(a.den) * static_cast<uint64_t>(den);
-        if(((new_num | new_den) >> 32) == 0ULL) [[likely]] {
-            s.r32 = Rat32Data{static_cast<uint32_t>(new_num), static_cast<uint32_t>(new_den)};
-            tag = res_neg ? Tag::Rat32Neg : Tag::Rat32Pos;
-            return;
-        }
-        setRatU64(new_num, new_den, res_neg);
-        return;
-    }
-    mulRat64(num, den, negative);
-}
+    constexpr Tag same_i32 = RhsNeg ? Tag::Int32Neg : Tag::Int32Pos;
+    constexpr Tag opp_i32  = RhsNeg ? Tag::Int32Pos : Tag::Int32Neg;
+    constexpr Tag same_r32 = RhsNeg ? Tag::Rat32Neg : Tag::Rat32Pos;
+    constexpr Tag opp_r32  = RhsNeg ? Tag::Rat32Pos : Tag::Rat32Neg;
 
-void ExactReal::mulRat64(uint64_t num, uint64_t den, bool negative) {
-    ASSERT(num >= 1 && den >= 1);
     switch(tag){
-        case Tag::Int32Pos:
-        case Tag::Int32Neg: {
-            const uint64_t a = s.u32;
-            if(a == 0) return;
-            const bool res_neg = isNativeNeg(tag) != negative;
-            const U128 p = mulU64(a, num);
-            if(p.hi == 0ULL) [[likely]] {
-                setRatU64Unreduced(p.lo, den, res_neg);
-                return;
-            }
-            const uint64_t g = std::gcd(a, den);
-            const U128 p_red = mulU64(a / g, num);
-            if(p_red.hi == 0ULL){
-                setRatU64Unreduced(p_red.lo, den / g, res_neg);
-                return;
-            }
-            mulRatU64ToBig(num, den, negative);
+        case Tag::Zero:
+            return;
+        case same_i32: {
+            const uint64_t n = static_cast<uint64_t>(s.u32) * num;
+            if(n <= UINT32_MAX) [[likely]] { s.r32 = Rat32Data{static_cast<uint32_t>(n), den}; tag = Tag::Rat32Pos; }
+            else setRatU64<false>(n, den);
             return;
         }
-        case Tag::Int64Pos:
-        case Tag::Int64Neg: {
-            const uint64_t a = s.u64;
-            const bool res_neg = isNativeNeg(tag) != negative;
-            const U128 p = mulU64(a, num);
-            if(p.hi == 0ULL) [[likely]] {
-                setRatU64Unreduced(p.lo, den, res_neg);
-                return;
-            }
-            const uint64_t g = std::gcd(a, den);
-            const U128 p_red = mulU64(a / g, num);
-            if(p_red.hi == 0ULL){
-                setRatU64Unreduced(p_red.lo, den / g, res_neg);
-                return;
-            }
-            mulRatU64ToBig(num, den, negative);
+        case opp_i32: {
+            const uint64_t n = static_cast<uint64_t>(s.u32) * num;
+            if(n <= UINT32_MAX) [[likely]] { s.r32 = Rat32Data{static_cast<uint32_t>(n), den}; tag = Tag::Rat32Neg; }
+            else setRatU64<true>(n, den);
             return;
         }
-        case Tag::Rat32Pos:
-        case Tag::Rat32Neg:
-            s.r64 = Rat64Data{s.r32.num, s.r32.den};
-            tag = isNativeNeg(tag) ? Tag::Rat64Neg : Tag::Rat64Pos;
+        case same_r32: {
+            const uint64_t n = static_cast<uint64_t>(s.r32.num) * num;
+            const uint64_t d = static_cast<uint64_t>(s.r32.den) * den;
+            if(((n | d) >> 32) == 0ULL) [[likely]] {
+                s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
+                tag = Tag::Rat32Pos;
+            }else{
+                setRatU64<false>(n, d);
+            }
+            return;
+        }
+        case opp_r32: {
+            const uint64_t n = static_cast<uint64_t>(s.r32.num) * num;
+            const uint64_t d = static_cast<uint64_t>(s.r32.den) * den;
+            if(((n | d) >> 32) == 0ULL) [[likely]] {
+                s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
+                tag = Tag::Rat32Neg;
+            }else{
+                setRatU64<true>(n, d);
+            }
+            return;
+        }
+        default:
+            mulRat64<RhsNeg>(num, den);
+            return;
+    }
+}
+
+template<bool RhsNeg>
+void ExactReal::mulRat64(uint64_t num, uint64_t den) {
+    ASSERT(num >= 1 && den >= 1);
+    constexpr Tag same_i32 = RhsNeg ? Tag::Int32Neg : Tag::Int32Pos;
+    constexpr Tag opp_i32  = RhsNeg ? Tag::Int32Pos : Tag::Int32Neg;
+    constexpr Tag same_i64 = RhsNeg ? Tag::Int64Neg : Tag::Int64Pos;
+    constexpr Tag opp_i64  = RhsNeg ? Tag::Int64Pos : Tag::Int64Neg;
+    constexpr Tag same_r32 = RhsNeg ? Tag::Rat32Neg : Tag::Rat32Pos;
+    constexpr Tag opp_r32  = RhsNeg ? Tag::Rat32Pos : Tag::Rat32Neg;
+    constexpr Tag same_r64 = RhsNeg ? Tag::Rat64Neg : Tag::Rat64Pos;
+    constexpr Tag opp_r64  = RhsNeg ? Tag::Rat64Pos : Tag::Rat64Neg;
+
+    switch(tag){
+        case Tag::Zero:
+            return;
+        case same_i32:
+            s.u64 = s.u32;
+            tag = same_i64;
             [[fallthrough]];
-        case Tag::Rat64Pos:
-        case Tag::Rat64Neg: {
+        case same_i64: {
+            const uint64_t a = s.u64;
+            const U128 p = mulU64(a, num);
+            if(p.hi == 0ULL) [[likely]] { setRatU64Unreduced<false>(p.lo, den); return; }
+            const uint64_t g = std::gcd(a, den);
+            const U128 p_red = mulU64(a / g, num);
+            if(p_red.hi == 0ULL){ setRatU64Unreduced<false>(p_red.lo, den / g); return; }
+            mulRatU64ToBig(num, den, RhsNeg);
+            return;
+        }
+        case opp_i32:
+            s.u64 = s.u32;
+            tag = opp_i64;
+            [[fallthrough]];
+        case opp_i64: {
+            const uint64_t a = s.u64;
+            const U128 p = mulU64(a, num);
+            if(p.hi == 0ULL) [[likely]] { setRatU64Unreduced<true>(p.lo, den); return; }
+            const uint64_t g = std::gcd(a, den);
+            const U128 p_red = mulU64(a / g, num);
+            if(p_red.hi == 0ULL){ setRatU64Unreduced<true>(p_red.lo, den / g); return; }
+            mulRatU64ToBig(num, den, RhsNeg);
+            return;
+        }
+        case same_r32:
+            s.r64 = Rat64Data{s.r32.num, s.r32.den};
+            tag = same_r64;
+            [[fallthrough]];
+        case same_r64: {
             const Rat64Data a = s.r64;
-            const bool res_neg = isNativeNeg(tag) != negative;
             const U128 raw_den = mulU64(a.den, den);
             const U128 raw_num = mulU64(a.num, num);
             if((raw_den.hi | raw_num.hi) == 0ULL) [[likely]] {
-                setRatU64Unreduced(raw_num.lo, raw_den.lo, res_neg);
+                setRatU64Unreduced<false>(raw_num.lo, raw_den.lo);
                 return;
             }
             reduce();
-            if(tag != Tag::Rat64Pos && tag != Tag::Rat64Neg){
-                mulRat64(num, den, negative);
-                return;
-            }
+            if(tag != same_r64){ mulRat64<RhsNeg>(num, den); return; }
             const Rat64Data ra = s.r64;
             const uint64_t g1 = std::gcd(ra.num, den);
             const uint64_t g2 = std::gcd(num, ra.den);
             const U128 new_den = mulU64(ra.den / g2, den / g1);
             const U128 new_num = mulU64(ra.num / g1, num / g2);
-            if((new_den.hi | new_num.hi) == 0ULL){
-                setRatU64Unreduced(new_num.lo, new_den.lo, res_neg);
+            if((new_den.hi | new_num.hi) == 0ULL){ setRatU64Unreduced<false>(new_num.lo, new_den.lo); return; }
+            mulRatU64ToBig(num, den, RhsNeg);
+            return;
+        }
+        case opp_r32:
+            s.r64 = Rat64Data{s.r32.num, s.r32.den};
+            tag = opp_r64;
+            [[fallthrough]];
+        case opp_r64: {
+            const Rat64Data a = s.r64;
+            const U128 raw_den = mulU64(a.den, den);
+            const U128 raw_num = mulU64(a.num, num);
+            if((raw_den.hi | raw_num.hi) == 0ULL) [[likely]] {
+                setRatU64Unreduced<true>(raw_num.lo, raw_den.lo);
                 return;
             }
-            mulRatU64ToBig(num, den, negative);
+            reduce();
+            if(tag != opp_r64){ mulRat64<RhsNeg>(num, den); return; }
+            const Rat64Data ra = s.r64;
+            const uint64_t g1 = std::gcd(ra.num, den);
+            const uint64_t g2 = std::gcd(num, ra.den);
+            const U128 new_den = mulU64(ra.den / g2, den / g1);
+            const U128 new_num = mulU64(ra.num / g1, num / g2);
+            if((new_den.hi | new_num.hi) == 0ULL){ setRatU64Unreduced<true>(new_num.lo, new_den.lo); return; }
+            mulRatU64ToBig(num, den, RhsNeg);
             return;
         }
         case Tag::BigInt:
         case Tag::BigRat:
-            mulRatU64ToBig(num, den, negative);
+            mulRatU64ToBig(num, den, RhsNeg);
             return;
     }
 }
@@ -1298,26 +1357,49 @@ void ExactReal::mulBigRat(const __mpq_struct& rhs) {
 
 void ExactReal::mul(const ExactReal& rhs) {
     switch(tagPair(tag, rhs.tag)){
-        case tagPair(Tag::Int32Pos, Tag::Int32Pos):
-            setU64(static_cast<uint64_t>(s.u32) * rhs.s.u32, false);
+        case tagPair(Tag::Zero, Tag::Int32Pos):
+        case tagPair(Tag::Zero, Tag::Int32Neg):
+        case tagPair(Tag::Zero, Tag::Rat32Pos):
+        case tagPair(Tag::Zero, Tag::Rat32Neg):
+        case tagPair(Tag::Zero, Tag::Int64Pos):
+        case tagPair(Tag::Zero, Tag::Int64Neg):
+        case tagPair(Tag::Zero, Tag::Rat64Pos):
+        case tagPair(Tag::Zero, Tag::Rat64Neg):
+        case tagPair(Tag::Zero, Tag::Zero):
+        case tagPair(Tag::Zero, Tag::BigInt):
+        case tagPair(Tag::Zero, Tag::BigRat):
             return;
+        case tagPair(Tag::Int32Pos, Tag::Zero):
+        case tagPair(Tag::Int32Neg, Tag::Zero):
+        case tagPair(Tag::Rat32Pos, Tag::Zero):
+        case tagPair(Tag::Rat32Neg, Tag::Zero):
+        case tagPair(Tag::Int64Pos, Tag::Zero):
+        case tagPair(Tag::Int64Neg, Tag::Zero):
+        case tagPair(Tag::Rat64Pos, Tag::Zero):
+        case tagPair(Tag::Rat64Neg, Tag::Zero):
+        case tagPair(Tag::BigInt,   Tag::Zero):
+        case tagPair(Tag::BigRat,   Tag::Zero):
+            destroyBig();
+            setZero();
+            return;
+        case tagPair(Tag::Int32Pos, Tag::Int32Pos):
         case tagPair(Tag::Int32Neg, Tag::Int32Neg):
-            setU64(static_cast<uint64_t>(s.u32) * rhs.s.u32, false);
+            setU64NonZero<false>(static_cast<uint64_t>(s.u32) * rhs.s.u32);
             return;
         case tagPair(Tag::Int32Pos, Tag::Int32Neg):
         case tagPair(Tag::Int32Neg, Tag::Int32Pos):
-            setU64(static_cast<uint64_t>(s.u32) * rhs.s.u32, true);
+            setU64NonZero<true>(static_cast<uint64_t>(s.u32) * rhs.s.u32);
             return;
         case tagPair(Tag::Int64Pos, Tag::Int64Pos):
         case tagPair(Tag::Int64Neg, Tag::Int64Neg): {
             const U128 p = mulU64(s.u64, rhs.s.u64);
-            setU128(p.hi, p.lo, false);
+            setU128NonZero<false>(p.hi, p.lo);
             return;
         }
         case tagPair(Tag::Int64Pos, Tag::Int64Neg):
         case tagPair(Tag::Int64Neg, Tag::Int64Pos): {
             const U128 p = mulU64(s.u64, rhs.s.u64);
-            setU128(p.hi, p.lo, true);
+            setU128NonZero<true>(p.hi, p.lo);
             return;
         }
         case tagPair(Tag::Rat32Pos, Tag::Rat32Pos):
@@ -1328,7 +1410,7 @@ void ExactReal::mul(const ExactReal& rhs) {
                 s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
                 tag = Tag::Rat32Pos;
             }else{
-                setRatU64(n, d, false);
+                setRatU64<false>(n, d);
             }
             return;
         }
@@ -1340,7 +1422,7 @@ void ExactReal::mul(const ExactReal& rhs) {
                 s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
                 tag = Tag::Rat32Neg;
             }else{
-                setRatU64(n, d, true);
+                setRatU64<true>(n, d);
             }
             return;
         }
@@ -1349,14 +1431,15 @@ void ExactReal::mul(const ExactReal& rhs) {
     }
 
     switch(rhs.tag){
-        case Tag::Int32Pos: mulU64Mag(rhs.s.u32, false); break;
-        case Tag::Int32Neg: mulU64Mag(rhs.s.u32, true); break;
-        case Tag::Rat32Pos: mulRat32(rhs.s.r32.num, rhs.s.r32.den, false); break;
-        case Tag::Rat32Neg: mulRat32(rhs.s.r32.num, rhs.s.r32.den, true); break;
-        case Tag::Int64Pos: mulU64Mag(rhs.s.u64, false); break;
-        case Tag::Int64Neg: mulU64Mag(rhs.s.u64, true); break;
-        case Tag::Rat64Pos: mulRat64(rhs.s.r64.num, rhs.s.r64.den, false); break;
-        case Tag::Rat64Neg: mulRat64(rhs.s.r64.num, rhs.s.r64.den, true); break;
+        case Tag::Zero:     destroyBig(); setZero(); break;
+        case Tag::Int32Pos: mulU64Mag<false>(rhs.s.u32); break;
+        case Tag::Int32Neg: mulU64Mag<true>(rhs.s.u32); break;
+        case Tag::Rat32Pos: mulRat32<false>(rhs.s.r32.num, rhs.s.r32.den); break;
+        case Tag::Rat32Neg: mulRat32<true>(rhs.s.r32.num, rhs.s.r32.den); break;
+        case Tag::Int64Pos: mulU64Mag<false>(rhs.s.u64); break;
+        case Tag::Int64Neg: mulU64Mag<true>(rhs.s.u64); break;
+        case Tag::Rat64Pos: mulRat64<false>(rhs.s.r64.num, rhs.s.r64.den); break;
+        case Tag::Rat64Neg: mulRat64<true>(rhs.s.r64.num, rhs.s.r64.den); break;
         case Tag::BigInt:   mulBigInt(rhs.s.z); break;
         case Tag::BigRat:   mulBigRat(rhs.s.q); break;
     }
@@ -1366,34 +1449,37 @@ void ExactReal::div(const ExactReal& rhs) {
     ASSERT(!rhs.isZero());
     if(isZero()) return;
     switch(rhs.tag){
+        case Tag::Zero:
+            ASSERT(false);
+            break;
         case Tag::Int32Pos:
-            if(rhs.s.u32 != 1) mulRat32(1U, rhs.s.u32, false);
+            if(rhs.s.u32 != 1) mulRat32<false>(1U, rhs.s.u32);
             break;
         case Tag::Int32Neg:
             if(rhs.s.u32 == 1) negate();
-            else mulRat32(1U, rhs.s.u32, true);
+            else mulRat32<true>(1U, rhs.s.u32);
             break;
         case Tag::Int64Pos:
-            mulRat64(1ULL, rhs.s.u64, false);
+            mulRat64<false>(1ULL, rhs.s.u64);
             break;
         case Tag::Int64Neg:
-            mulRat64(1ULL, rhs.s.u64, true);
+            mulRat64<true>(1ULL, rhs.s.u64);
             break;
         case Tag::Rat32Pos:
-            if(rhs.s.r32.num == 1) mulU64Mag(rhs.s.r32.den, false);
-            else mulRat32(rhs.s.r32.den, rhs.s.r32.num, false);
+            if(rhs.s.r32.num == 1) mulU64Mag<false>(rhs.s.r32.den);
+            else mulRat32<false>(rhs.s.r32.den, rhs.s.r32.num);
             break;
         case Tag::Rat32Neg:
-            if(rhs.s.r32.num == 1) mulU64Mag(rhs.s.r32.den, true);
-            else mulRat32(rhs.s.r32.den, rhs.s.r32.num, true);
+            if(rhs.s.r32.num == 1) mulU64Mag<true>(rhs.s.r32.den);
+            else mulRat32<true>(rhs.s.r32.den, rhs.s.r32.num);
             break;
         case Tag::Rat64Pos:
-            if(rhs.s.r64.num == 1) mulU64Mag(rhs.s.r64.den, false);
-            else mulRat64(rhs.s.r64.den, rhs.s.r64.num, false);
+            if(rhs.s.r64.num == 1) mulU64Mag<false>(rhs.s.r64.den);
+            else mulRat64<false>(rhs.s.r64.den, rhs.s.r64.num);
             break;
         case Tag::Rat64Neg:
-            if(rhs.s.r64.num == 1) mulU64Mag(rhs.s.r64.den, true);
-            else mulRat64(rhs.s.r64.den, rhs.s.r64.num, true);
+            if(rhs.s.r64.num == 1) mulU64Mag<true>(rhs.s.r64.den);
+            else mulRat64<true>(rhs.s.r64.den, rhs.s.r64.num);
             break;
         case Tag::BigInt: {
             promoteToBigRat();
@@ -1412,7 +1498,202 @@ void ExactReal::div(const ExactReal& rhs) {
 }
 
 // ---------------------------------------------------------------------------
-// Direct Node Folding (10 x 7 single-switch dense double dispatch, zero mpq_t frames)
+// Static-sign inline helpers for Direct Node Folding
+// ---------------------------------------------------------------------------
+
+template<bool LhsNeg>
+KICAS_FORCEINLINE void ExactReal::addRat32NodeSame(const Node::Metadata& node) {
+    const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
+    if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
+        const Rat32Data a = s.r32;
+        const uint32_t b_num = static_cast<uint32_t>(p.num);
+        const uint32_t b_den = static_cast<uint32_t>(p.den);
+        if(a.den == b_den){
+            const uint64_t sum = static_cast<uint64_t>(a.num) + b_num;
+            if(sum <= UINT32_MAX) [[likely]] { s.r32.num = static_cast<uint32_t>(sum); return; }
+            setRatU64<LhsNeg>(sum, b_den);
+            return;
+        }
+        const uint64_t p1 = static_cast<uint64_t>(a.num) * b_den;
+        const uint64_t p2 = static_cast<uint64_t>(b_num) * a.den;
+        const uint64_t n = p1 + p2;
+        const uint64_t d = static_cast<uint64_t>(a.den) * b_den;
+        if(n >= p1) [[likely]] {
+            if(((n | d) >> 32) == 0ULL) [[likely]] {
+                s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
+                return;
+            }
+            setRatU64<LhsNeg>(n, d);
+            return;
+        }
+        setRatU128(1ULL, n, d, LhsNeg);
+        return;
+    }
+    addRat64<LhsNeg>(p.num, p.den);
+}
+
+template<bool LhsNeg>
+KICAS_FORCEINLINE void ExactReal::addRat32NodeOpp(const Node::Metadata& node) {
+    constexpr Tag opp_r32 = LhsNeg ? Tag::Rat32Pos : Tag::Rat32Neg;
+    const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
+    if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
+        const Rat32Data a = s.r32;
+        const uint32_t b_num = static_cast<uint32_t>(p.num);
+        const uint32_t b_den = static_cast<uint32_t>(p.den);
+        if(a.den == b_den){
+            if(a.num > b_num){ s.r32.num = a.num - b_num; }
+            else if(a.num < b_num){ s.r32.num = b_num - a.num; tag = opp_r32; }
+            else { setZero(); }
+            return;
+        }
+        const uint64_t p1 = static_cast<uint64_t>(a.num) * b_den;
+        const uint64_t p2 = static_cast<uint64_t>(b_num) * a.den;
+        const uint64_t d = static_cast<uint64_t>(a.den) * b_den;
+        if(p1 > p2){
+            const uint64_t n = p1 - p2;
+            if(((n | d) >> 32) == 0ULL) [[likely]] s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
+            else setRatU64<LhsNeg>(n, d);
+        }else if(p1 < p2){
+            const uint64_t n = p2 - p1;
+            if(((n | d) >> 32) == 0ULL) [[likely]] { s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)}; tag = opp_r32; }
+            else setRatU64<!LhsNeg>(n, d);
+        }else{
+            setZero();
+        }
+        return;
+    }
+    addRat64<!LhsNeg>(p.num, p.den);
+}
+
+template<bool LhsNeg>
+KICAS_FORCEINLINE void ExactReal::addRat32IntNodeSame(uint64_t mag) {
+    const Rat32Data r = s.r32;
+    if(mag <= UINT32_MAX) [[likely]] {
+        const uint64_t p = mag * r.den;
+        const uint64_t n = r.num + p;
+        if(n >= p) [[likely]] {
+            if(n <= UINT32_MAX) [[likely]] s.r32.num = static_cast<uint32_t>(n);
+            else setRatU64<LhsNeg>(n, r.den);
+        }else{
+            setRatU128(1ULL, n, r.den, LhsNeg);
+        }
+        return;
+    }
+    s.r64 = Rat64Data{r.num, r.den};
+    tag = LhsNeg ? Tag::Rat64Neg : Tag::Rat64Pos;
+    addRat64IntNodeSame<LhsNeg>(mag);
+}
+
+template<bool LhsNeg>
+KICAS_FORCEINLINE void ExactReal::addRat32IntNodeOpp(uint64_t mag) {
+    constexpr Tag opp_r32 = LhsNeg ? Tag::Rat32Pos : Tag::Rat32Neg;
+    const Rat32Data r = s.r32;
+    if(mag <= UINT32_MAX) [[likely]] {
+        const uint64_t p = mag * r.den;
+        if(r.num > p){ s.r32.num = static_cast<uint32_t>(r.num - p); return; }
+        if(r.num < p){
+            const uint64_t d = p - r.num;
+            if(d <= UINT32_MAX) [[likely]] { s.r32.num = static_cast<uint32_t>(d); tag = opp_r32; }
+            else setRatU64<!LhsNeg>(d, r.den);
+            return;
+        }
+        setZero();
+        return;
+    }
+    s.r64 = Rat64Data{r.num, r.den};
+    tag = LhsNeg ? Tag::Rat64Neg : Tag::Rat64Pos;
+    addRat64IntNodeOpp<LhsNeg>(mag);
+}
+
+template<bool LhsNeg>
+KICAS_FORCEINLINE void ExactReal::addRat64IntNodeSame(uint64_t mag) {
+    const Rat64Data r = s.r64;
+    const U128 p = mulU64(mag, r.den);
+    const uint64_t lo = p.lo + r.num;
+    const uint64_t hi = p.hi + (lo < p.lo ? 1ULL : 0ULL);
+    if(hi == 0ULL) [[likely]] { s.r64.num = lo; return; }
+    setRatU128(hi, lo, r.den, LhsNeg);
+}
+
+template<bool LhsNeg>
+KICAS_FORCEINLINE void ExactReal::addRat64IntNodeOpp(uint64_t mag) {
+    constexpr Tag opp_r64 = LhsNeg ? Tag::Rat64Pos : Tag::Rat64Neg;
+    const Rat64Data r = s.r64;
+    const U128 p = mulU64(mag, r.den);
+    if(p.hi == 0ULL) [[likely]] {
+        if(r.num > p.lo){ s.r64.num = r.num - p.lo; }
+        else if(r.num < p.lo){ s.r64.num = p.lo - r.num; tag = opp_r64; }
+        else { setZero(); }
+        return;
+    }
+    const uint64_t hi = p.hi - (p.lo < r.num ? 1ULL : 0ULL);
+    const uint64_t lo = p.lo - r.num;
+    if(hi == 0ULL){ s.r64.num = lo; tag = opp_r64; return; }
+    setRatU128(hi, lo, r.den, !LhsNeg);
+}
+
+template<bool LhsNeg>
+KICAS_FORCEINLINE void ExactReal::addRat64NodeSame(const Node::Metadata& node) {
+    const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
+    const Rat64Data a = s.r64;
+    if(a.den == p.den){
+        const uint64_t sum = a.num + p.num;
+        if(sum >= a.num) [[likely]] { s.r64.num = sum; return; }
+        setRatU128(1ULL, sum, a.den, LhsNeg);
+        return;
+    }
+    addRat64<LhsNeg>(p.num, p.den);
+}
+
+template<bool LhsNeg>
+KICAS_FORCEINLINE void ExactReal::addRat64NodeOpp(const Node::Metadata& node) {
+    constexpr Tag opp_r64 = LhsNeg ? Tag::Rat64Pos : Tag::Rat64Neg;
+    const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
+    const Rat64Data a = s.r64;
+    if(a.den == p.den){
+        if(a.num > p.num){ s.r64.num = a.num - p.num; }
+        else if(a.num < p.num){ s.r64.num = p.num - a.num; tag = opp_r64; }
+        else { setZero(); }
+        return;
+    }
+    addRat64<!LhsNeg>(p.num, p.den);
+}
+
+template<bool ResNeg, bool RhsNeg>
+KICAS_FORCEINLINE void ExactReal::mulRat32Node(const Node::Metadata& node) {
+    const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
+    if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
+        const uint64_t n = static_cast<uint64_t>(s.r32.num) * p.num;
+        const uint64_t d = static_cast<uint64_t>(s.r32.den) * p.den;
+        if(((n | d) >> 32) == 0ULL) [[likely]] {
+            s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
+            tag = ResNeg ? Tag::Rat32Neg : Tag::Rat32Pos;
+            return;
+        }
+        setRatU64<ResNeg>(n, d);
+        return;
+    }
+    mulRat64<RhsNeg>(p.num, p.den);
+}
+
+template<bool ResNeg, bool RhsNeg>
+KICAS_FORCEINLINE void ExactReal::mulInt32RatNode(const Node::Metadata& node) {
+    const NativeRational p = Node::NativeRationalNode::downcast(node).payload;
+    if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
+        const uint64_t n = static_cast<uint64_t>(s.u32) * p.num;
+        if(n <= UINT32_MAX) [[likely]] {
+            s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(p.den)};
+            tag = ResNeg ? Tag::Rat32Neg : Tag::Rat32Pos;
+        }else{
+            setRatU64<ResNeg>(n, p.den);
+        }
+        return;
+    }
+    mulRat64<RhsNeg>(p.num, p.den);
+}
+
+// ---------------------------------------------------------------------------
+// Direct Node Folding (11 x 7 single-switch dense double dispatch, 100% static sign)
 // ---------------------------------------------------------------------------
 
 void ExactReal::addNodeSlow(const Node::Metadata& node) {
@@ -1428,264 +1709,120 @@ void ExactReal::addNodeSlow(const Node::Metadata& node) {
         case nodePair(Tag::Int64Neg, TypeZero):
         case nodePair(Tag::Rat64Pos, TypeZero):
         case nodePair(Tag::Rat64Neg, TypeZero):
+        case nodePair(Tag::Zero,     TypeZero):
         case nodePair(Tag::BigInt,   TypeZero):
         case nodePair(Tag::BigRat,   TypeZero):
             return;
 
-        // ---- Int64 + IntNative (same sign / opposite sign) ----
+        // ---- Zero + Node (direct store, zero arithmetic!) ----
+        case nodePair(Tag::Zero, TypeIntNativePos):
+            setU64NonZero<false>(NativeIntegerNode::downcast(node).payload);
+            return;
+        case nodePair(Tag::Zero, TypeIntNativeNeg):
+            setU64NonZero<true>(NativeIntegerNode::downcast(node).payload);
+            return;
+        case nodePair(Tag::Zero, TypeRatNativePos): {
+            const NativeRational p = NativeRationalNode::downcast(node).payload;
+            setRatU64Unreduced<false>(p.num, p.den);
+            return;
+        }
+        case nodePair(Tag::Zero, TypeRatNativeNeg): {
+            const NativeRational p = NativeRationalNode::downcast(node).payload;
+            setRatU64Unreduced<true>(p.num, p.den);
+            return;
+        }
+
+        // ---- Int64 + IntNative (static sign) ----
         case nodePair(Tag::Int64Pos, TypeIntNativePos): {
-            const uint64_t mag = NativeIntegerNode::downcast(node).payload;
-            const uint64_t sum = s.u64 + mag;
+            const uint64_t sum = s.u64 + NativeIntegerNode::downcast(node).payload;
             if(sum >= s.u64) [[likely]] s.u64 = sum;
-            else setU128(1ULL, sum, false);
+            else setU128NonZero<false>(1ULL, sum);
             return;
         }
         case nodePair(Tag::Int64Neg, TypeIntNativeNeg): {
-            const uint64_t mag = NativeIntegerNode::downcast(node).payload;
-            const uint64_t sum = s.u64 + mag;
+            const uint64_t sum = s.u64 + NativeIntegerNode::downcast(node).payload;
             if(sum >= s.u64) [[likely]] s.u64 = sum;
-            else setU128(1ULL, sum, true);
+            else setU128NonZero<true>(1ULL, sum);
             return;
         }
         case nodePair(Tag::Int64Pos, TypeIntNativeNeg): {
             const uint64_t mag = NativeIntegerNode::downcast(node).payload;
-            if(s.u64 >= mag) setU64(s.u64 - mag, false);
-            else setU64(mag - s.u64, true);
+            if(s.u64 > mag) setU64NonZero<false>(s.u64 - mag);
+            else if(s.u64 < mag) setU64NonZero<true>(mag - s.u64);
+            else setZero();
             return;
         }
         case nodePair(Tag::Int64Neg, TypeIntNativePos): {
             const uint64_t mag = NativeIntegerNode::downcast(node).payload;
-            if(s.u64 >= mag) setU64(s.u64 - mag, true);
-            else setU64(mag - s.u64, false);
+            if(s.u64 > mag) setU64NonZero<true>(s.u64 - mag);
+            else if(s.u64 < mag) setU64NonZero<false>(mag - s.u64);
+            else setZero();
             return;
         }
 
         // ---- Int32 + Large IntNative / RatNative ----
         case nodePair(Tag::Int32Pos, TypeIntNativePos):
         case nodePair(Tag::Int32Neg, TypeIntNativePos):
-            addU64(NativeIntegerNode::downcast(node).payload, false);
+            addU64<false>(NativeIntegerNode::downcast(node).payload);
             return;
         case nodePair(Tag::Int32Pos, TypeIntNativeNeg):
         case nodePair(Tag::Int32Neg, TypeIntNativeNeg):
-            addU64(NativeIntegerNode::downcast(node).payload, true);
+            addU64<true>(NativeIntegerNode::downcast(node).payload);
             return;
-        case nodePair(Tag::Int32Pos, TypeRatNativePos): {
-            const NativeRational p = NativeRationalNode::downcast(node).payload;
-            if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
-                addRat32(static_cast<uint32_t>(p.num), static_cast<uint32_t>(p.den), false);
-            }else{
-                addRat64(p.num, p.den, false);
-            }
-            return;
-        }
-        case nodePair(Tag::Int32Pos, TypeRatNativeNeg): {
-            const NativeRational p = NativeRationalNode::downcast(node).payload;
-            if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
-                addRat32(static_cast<uint32_t>(p.num), static_cast<uint32_t>(p.den), true);
-            }else{
-                addRat64(p.num, p.den, true);
-            }
-            return;
-        }
+        case nodePair(Tag::Int32Pos, TypeRatNativePos):
         case nodePair(Tag::Int32Neg, TypeRatNativePos): {
             const NativeRational p = NativeRationalNode::downcast(node).payload;
-            if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
-                addRat32(static_cast<uint32_t>(p.num), static_cast<uint32_t>(p.den), false);
-            }else{
-                addRat64(p.num, p.den, false);
-            }
+            if(((p.num | p.den) >> 32) == 0ULL) [[likely]]
+                addRat32<false>(static_cast<uint32_t>(p.num), static_cast<uint32_t>(p.den));
+            else
+                addRat64<false>(p.num, p.den);
             return;
         }
+        case nodePair(Tag::Int32Pos, TypeRatNativeNeg):
         case nodePair(Tag::Int32Neg, TypeRatNativeNeg): {
             const NativeRational p = NativeRationalNode::downcast(node).payload;
-            if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
-                addRat32(static_cast<uint32_t>(p.num), static_cast<uint32_t>(p.den), true);
-            }else{
-                addRat64(p.num, p.den, true);
-            }
+            if(((p.num | p.den) >> 32) == 0ULL) [[likely]]
+                addRat32<true>(static_cast<uint32_t>(p.num), static_cast<uint32_t>(p.den));
+            else
+                addRat64<true>(p.num, p.den);
             return;
         }
 
-        // ---- Rat32 + RatNative (same sign) ----
-        case nodePair(Tag::Rat32Pos, TypeRatNativePos):
-        case nodePair(Tag::Rat32Neg, TypeRatNativeNeg): {
-            const NativeRational p = NativeRationalNode::downcast(node).payload;
-            const bool a_neg = (tag == Tag::Rat32Neg);
-            if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
-                const Rat32Data a = s.r32;
-                const uint32_t b_num = static_cast<uint32_t>(p.num);
-                const uint32_t b_den = static_cast<uint32_t>(p.den);
-                if(a.den == b_den){
-                    const uint64_t sum = static_cast<uint64_t>(a.num) + b_num;
-                    if(sum <= UINT32_MAX) [[likely]] { s.r32.num = static_cast<uint32_t>(sum); return; }
-                    setRatU64(sum, b_den, a_neg);
-                    return;
-                }
-                const uint64_t p1 = static_cast<uint64_t>(a.num) * b_den;
-                const uint64_t p2 = static_cast<uint64_t>(b_num) * a.den;
-                const uint64_t n = p1 + p2;
-                const uint64_t d = static_cast<uint64_t>(a.den) * b_den;
-                if(n >= p1) [[likely]] {
-                    if(((n | d) >> 32) == 0ULL) [[likely]] {
-                        s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
-                        return;
-                    }
-                    setRatU64(n, d, a_neg);
-                    return;
-                }
-                setRatU128(1ULL, n, d, a_neg);
-                return;
-            }
-            addRat64(p.num, p.den, a_neg);
-            return;
-        }
+        // ---- Rat32 + RatNative (static sign) ----
+        case nodePair(Tag::Rat32Pos, TypeRatNativePos): addRat32NodeSame<false>(node); return;
+        case nodePair(Tag::Rat32Neg, TypeRatNativeNeg): addRat32NodeSame<true>(node);  return;
+        case nodePair(Tag::Rat32Pos, TypeRatNativeNeg): addRat32NodeOpp<false>(node);  return;
+        case nodePair(Tag::Rat32Neg, TypeRatNativePos): addRat32NodeOpp<true>(node);   return;
 
-        // ---- Rat32 + RatNative (opposite sign) ----
-        case nodePair(Tag::Rat32Pos, TypeRatNativeNeg):
-        case nodePair(Tag::Rat32Neg, TypeRatNativePos): {
-            const NativeRational p = NativeRationalNode::downcast(node).payload;
-            const bool a_neg = (tag == Tag::Rat32Neg);
-            if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
-                const Rat32Data a = s.r32;
-                const uint32_t b_num = static_cast<uint32_t>(p.num);
-                const uint32_t b_den = static_cast<uint32_t>(p.den);
-                if(a.den == b_den){
-                    if(a.num > b_num){ s.r32.num = a.num - b_num; }
-                    else if(a.num < b_num){ s.r32.num = b_num - a.num; tag = flipNativeSign(tag); }
-                    else { setZero(); }
-                    return;
-                }
-                const uint64_t p1 = static_cast<uint64_t>(a.num) * b_den;
-                const uint64_t p2 = static_cast<uint64_t>(b_num) * a.den;
-                if(p1 == p2){ setZero(); return; }
-                const bool res_neg = (p1 > p2) ? a_neg : !a_neg;
-                const uint64_t n = (p1 > p2) ? (p1 - p2) : (p2 - p1);
-                const uint64_t d = static_cast<uint64_t>(a.den) * b_den;
-                if(((n | d) >> 32) == 0ULL) [[likely]] {
-                    s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
-                    tag = res_neg ? Tag::Rat32Neg : Tag::Rat32Pos;
-                    return;
-                }
-                setRatU64(n, d, res_neg);
-                return;
-            }
-            addRat64(p.num, p.den, !a_neg);
-            return;
-        }
+        // ---- Rat32 + IntNative (static sign) ----
+        case nodePair(Tag::Rat32Pos, TypeIntNativePos): addRat32IntNodeSame<false>(NativeIntegerNode::downcast(node).payload); return;
+        case nodePair(Tag::Rat32Neg, TypeIntNativeNeg): addRat32IntNodeSame<true>(NativeIntegerNode::downcast(node).payload);  return;
+        case nodePair(Tag::Rat32Pos, TypeIntNativeNeg): addRat32IntNodeOpp<false>(NativeIntegerNode::downcast(node).payload);  return;
+        case nodePair(Tag::Rat32Neg, TypeIntNativePos): addRat32IntNodeOpp<true>(NativeIntegerNode::downcast(node).payload);   return;
 
-        // ---- Rat32 + IntNative ----
-        case nodePair(Tag::Rat32Pos, TypeIntNativePos):
-        case nodePair(Tag::Rat32Neg, TypeIntNativeNeg): {
-            const uint64_t mag = NativeIntegerNode::downcast(node).payload;
-            const bool a_neg = (tag == Tag::Rat32Neg);
-            if(mag <= UINT32_MAX) [[likely]] {
-                const Rat32Data r = s.r32;
-                const uint64_t p = mag * r.den;
-                const uint64_t n = r.num + p;
-                if(n >= p) [[likely]] {
-                    if(n <= UINT32_MAX) [[likely]] s.r32.num = static_cast<uint32_t>(n);
-                    else setRatU64(n, r.den, a_neg);
-                }else{
-                    setRatU128(1ULL, n, r.den, a_neg);
-                }
-                return;
-            }
-            addU64(mag, a_neg);
-            return;
-        }
-        case nodePair(Tag::Rat32Pos, TypeIntNativeNeg):
-        case nodePair(Tag::Rat32Neg, TypeIntNativePos): {
-            const uint64_t mag = NativeIntegerNode::downcast(node).payload;
-            const bool a_neg = (tag == Tag::Rat32Neg);
-            if(mag <= UINT32_MAX) [[likely]] {
-                const Rat32Data r = s.r32;
-                const uint64_t p = mag * r.den;
-                if(r.num > p){ s.r32.num = static_cast<uint32_t>(r.num - p); return; }
-                if(r.num < p){
-                    const uint64_t d = p - r.num;
-                    if(d <= UINT32_MAX) [[likely]] { s.r32.num = static_cast<uint32_t>(d); tag = flipNativeSign(tag); }
-                    else setRatU64(d, r.den, !a_neg);
-                    return;
-                }
-                setZero();
-                return;
-            }
-            addU64(mag, !a_neg);
-            return;
-        }
+        // ---- Rat64 + IntNative (static sign) ----
+        case nodePair(Tag::Rat64Pos, TypeIntNativePos): addRat64IntNodeSame<false>(NativeIntegerNode::downcast(node).payload); return;
+        case nodePair(Tag::Rat64Neg, TypeIntNativeNeg): addRat64IntNodeSame<true>(NativeIntegerNode::downcast(node).payload);  return;
+        case nodePair(Tag::Rat64Pos, TypeIntNativeNeg): addRat64IntNodeOpp<false>(NativeIntegerNode::downcast(node).payload);  return;
+        case nodePair(Tag::Rat64Neg, TypeIntNativePos): addRat64IntNodeOpp<true>(NativeIntegerNode::downcast(node).payload);   return;
 
-        // ---- Rat64 + IntNative (same sign / opposite sign: keep 128-bit result directly) ----
-        case nodePair(Tag::Rat64Pos, TypeIntNativePos):
-        case nodePair(Tag::Rat64Neg, TypeIntNativeNeg): {
-            const uint64_t mag = NativeIntegerNode::downcast(node).payload;
-            const Rat64Data r = s.r64;
-            const U128 p = mulU64(mag, r.den);
-            const uint64_t lo = p.lo + r.num;
-            const uint64_t hi = p.hi + (lo < p.lo ? 1ULL : 0ULL);
-            if(hi == 0ULL) [[likely]] {
-                s.r64.num = lo;
-                return;
-            }
-            setRatU128(hi, lo, r.den, tag == Tag::Rat64Neg);
-            return;
-        }
-        case nodePair(Tag::Rat64Pos, TypeIntNativeNeg):
-        case nodePair(Tag::Rat64Neg, TypeIntNativePos): {
-            const uint64_t mag = NativeIntegerNode::downcast(node).payload;
-            const Rat64Data r = s.r64;
-            const U128 p = mulU64(mag, r.den);
-            if(p.hi == 0ULL) [[likely]] {
-                if(r.num > p.lo){ s.r64.num = r.num - p.lo; }
-                else if(r.num < p.lo){ s.r64.num = p.lo - r.num; tag = flipNativeSign(tag); }
-                else { setZero(); }
-                return;
-            }
-            const uint64_t hi = p.hi - (p.lo < r.num ? 1ULL : 0ULL);
-            const uint64_t lo = p.lo - r.num;
-            if(hi == 0ULL){ s.r64.num = lo; tag = flipNativeSign(tag); return; }
-            setRatU128(hi, lo, r.den, tag == Tag::Rat64Pos);
-            return;
-        }
-
-        // ---- Rat64 + RatNative (same sign / opposite sign) ----
-        case nodePair(Tag::Rat64Pos, TypeRatNativePos):
-        case nodePair(Tag::Rat64Neg, TypeRatNativeNeg): {
-            const NativeRational p = NativeRationalNode::downcast(node).payload;
-            const Rat64Data a = s.r64;
-            if(a.den == p.den){
-                const uint64_t sum = a.num + p.num;
-                if(sum >= a.num) [[likely]] { s.r64.num = sum; return; }
-                setRatU128(1ULL, sum, a.den, tag == Tag::Rat64Neg);
-                return;
-            }
-            addRat64(p.num, p.den, tag == Tag::Rat64Neg);
-            return;
-        }
-        case nodePair(Tag::Rat64Pos, TypeRatNativeNeg):
-        case nodePair(Tag::Rat64Neg, TypeRatNativePos): {
-            const NativeRational p = NativeRationalNode::downcast(node).payload;
-            const Rat64Data a = s.r64;
-            if(a.den == p.den){
-                if(a.num > p.num){ s.r64.num = a.num - p.num; }
-                else if(a.num < p.num){ s.r64.num = p.num - a.num; tag = flipNativeSign(tag); }
-                else { setZero(); }
-                return;
-            }
-            addRat64(p.num, p.den, tag == Tag::Rat64Pos);
-            return;
-        }
+        // ---- Rat64 + RatNative (static sign) ----
+        case nodePair(Tag::Rat64Pos, TypeRatNativePos): addRat64NodeSame<false>(node); return;
+        case nodePair(Tag::Rat64Neg, TypeRatNativeNeg): addRat64NodeSame<true>(node);  return;
+        case nodePair(Tag::Rat64Pos, TypeRatNativeNeg): addRat64NodeOpp<false>(node);  return;
+        case nodePair(Tag::Rat64Neg, TypeRatNativePos): addRat64NodeOpp<true>(node);   return;
 
         // ---- Int64 / BigInt / BigRat + Native Rat / Int ----
         case nodePair(Tag::Int64Pos, TypeRatNativePos):
         case nodePair(Tag::Int64Neg, TypeRatNativePos): {
             const NativeRational p = NativeRationalNode::downcast(node).payload;
-            addRat64(p.num, p.den, false);
+            addRat64<false>(p.num, p.den);
             return;
         }
         case nodePair(Tag::Int64Pos, TypeRatNativeNeg):
         case nodePair(Tag::Int64Neg, TypeRatNativeNeg): {
             const NativeRational p = NativeRationalNode::downcast(node).payload;
-            addRat64(p.num, p.den, true);
+            addRat64<true>(p.num, p.den);
             return;
         }
         case nodePair(Tag::BigInt, TypeIntNativePos):
@@ -1710,6 +1847,7 @@ void ExactReal::addNodeSlow(const Node::Metadata& node) {
         }
 
         // ---- Any + BigInt / BigRat Node ----
+        case nodePair(Tag::Zero,     TypeIntBig):
         case nodePair(Tag::Int32Pos, TypeIntBig):
         case nodePair(Tag::Int32Neg, TypeIntBig):
         case nodePair(Tag::Int64Pos, TypeIntBig):
@@ -1725,6 +1863,7 @@ void ExactReal::addNodeSlow(const Node::Metadata& node) {
         case nodePair(Tag::BigRat,   TypeIntBig):
             addBigInt(BigIntegerNode::downcast(node).payload);
             return;
+        case nodePair(Tag::Zero,     TypeRatBig):
         case nodePair(Tag::Int32Pos, TypeRatBig):
         case nodePair(Tag::Int32Neg, TypeRatBig):
         case nodePair(Tag::Rat32Pos, TypeRatBig):
@@ -1749,6 +1888,15 @@ void ExactReal::mulNodeSlow(const Node::Metadata& node) {
     ASSERT(static_cast<uint32_t>(node.type) - static_cast<uint32_t>(TypeZero) <= 6U);
 
     switch(nodePair(tag, node.type)){
+        case nodePair(Tag::Zero, TypeZero):
+        case nodePair(Tag::Zero, TypeIntNativePos):
+        case nodePair(Tag::Zero, TypeIntNativeNeg):
+        case nodePair(Tag::Zero, TypeIntBig):
+        case nodePair(Tag::Zero, TypeRatNativePos):
+        case nodePair(Tag::Zero, TypeRatNativeNeg):
+        case nodePair(Tag::Zero, TypeRatBig):
+            return;
+
         case nodePair(Tag::Int32Pos, TypeZero):
         case nodePair(Tag::Int32Neg, TypeZero):
         case nodePair(Tag::Rat32Pos, TypeZero):
@@ -1763,77 +1911,17 @@ void ExactReal::mulNodeSlow(const Node::Metadata& node) {
             setZero();
             return;
 
-        // ---- Rat32 * RatNative (zero sign branches!) ----
-        case nodePair(Tag::Rat32Pos, TypeRatNativePos):
-        case nodePair(Tag::Rat32Neg, TypeRatNativeNeg): {
-            const NativeRational p = NativeRationalNode::downcast(node).payload;
-            if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
-                const uint64_t n = static_cast<uint64_t>(s.r32.num) * p.num;
-                const uint64_t d = static_cast<uint64_t>(s.r32.den) * p.den;
-                if(((n | d) >> 32) == 0ULL) [[likely]] {
-                    s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
-                    tag = Tag::Rat32Pos;
-                    return;
-                }
-                setRatU64(n, d, false);
-                return;
-            }
-            mulRat64(p.num, p.den, tag == Tag::Rat32Neg);
-            return;
-        }
-        case nodePair(Tag::Rat32Pos, TypeRatNativeNeg):
-        case nodePair(Tag::Rat32Neg, TypeRatNativePos): {
-            const NativeRational p = NativeRationalNode::downcast(node).payload;
-            if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
-                const uint64_t n = static_cast<uint64_t>(s.r32.num) * p.num;
-                const uint64_t d = static_cast<uint64_t>(s.r32.den) * p.den;
-                if(((n | d) >> 32) == 0ULL) [[likely]] {
-                    s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(d)};
-                    tag = Tag::Rat32Neg;
-                    return;
-                }
-                setRatU64(n, d, true);
-                return;
-            }
-            mulRat64(p.num, p.den, tag == Tag::Rat32Pos);
-            return;
-        }
+        // ---- Rat32 * RatNative (static sign, zero sign/zero checks!) ----
+        case nodePair(Tag::Rat32Pos, TypeRatNativePos): mulRat32Node<false, false>(node); return;
+        case nodePair(Tag::Rat32Neg, TypeRatNativeNeg): mulRat32Node<false, true>(node);  return;
+        case nodePair(Tag::Rat32Pos, TypeRatNativeNeg): mulRat32Node<true,  true>(node);  return;
+        case nodePair(Tag::Rat32Neg, TypeRatNativePos): mulRat32Node<true,  false>(node); return;
 
-        // ---- Int32 * RatNative ----
-        case nodePair(Tag::Int32Pos, TypeRatNativePos):
-        case nodePair(Tag::Int32Neg, TypeRatNativeNeg): {
-            const NativeRational p = NativeRationalNode::downcast(node).payload;
-            if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
-                if(s.u32 == 0) return;
-                const uint64_t n = static_cast<uint64_t>(s.u32) * p.num;
-                if(n <= UINT32_MAX) [[likely]] {
-                    s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(p.den)};
-                    tag = Tag::Rat32Pos;
-                }else{
-                    setRatU64(n, p.den, false);
-                }
-                return;
-            }
-            mulRat64(p.num, p.den, tag == Tag::Int32Neg);
-            return;
-        }
-        case nodePair(Tag::Int32Pos, TypeRatNativeNeg):
-        case nodePair(Tag::Int32Neg, TypeRatNativePos): {
-            const NativeRational p = NativeRationalNode::downcast(node).payload;
-            if(((p.num | p.den) >> 32) == 0ULL) [[likely]] {
-                if(s.u32 == 0) return;
-                const uint64_t n = static_cast<uint64_t>(s.u32) * p.num;
-                if(n <= UINT32_MAX) [[likely]] {
-                    s.r32 = Rat32Data{static_cast<uint32_t>(n), static_cast<uint32_t>(p.den)};
-                    tag = Tag::Rat32Neg;
-                }else{
-                    setRatU64(n, p.den, true);
-                }
-                return;
-            }
-            mulRat64(p.num, p.den, tag == Tag::Int32Pos);
-            return;
-        }
+        // ---- Int32 * RatNative (static sign, nonzero guaranteed!) ----
+        case nodePair(Tag::Int32Pos, TypeRatNativePos): mulInt32RatNode<false, false>(node); return;
+        case nodePair(Tag::Int32Neg, TypeRatNativeNeg): mulInt32RatNode<false, true>(node);  return;
+        case nodePair(Tag::Int32Pos, TypeRatNativeNeg): mulInt32RatNode<true,  true>(node);  return;
+        case nodePair(Tag::Int32Neg, TypeRatNativePos): mulInt32RatNode<true,  false>(node); return;
 
         // ---- Remaining Native Int / Rat / Big cases ----
         case nodePair(Tag::Int32Pos, TypeIntNativePos):
@@ -1846,7 +1934,7 @@ void ExactReal::mulNodeSlow(const Node::Metadata& node) {
         case nodePair(Tag::Rat64Neg, TypeIntNativePos):
         case nodePair(Tag::BigInt,   TypeIntNativePos):
         case nodePair(Tag::BigRat,   TypeIntNativePos):
-            mulU64Mag(NativeIntegerNode::downcast(node).payload, false);
+            mulU64Mag<false>(NativeIntegerNode::downcast(node).payload);
             return;
         case nodePair(Tag::Int32Pos, TypeIntNativeNeg):
         case nodePair(Tag::Int32Neg, TypeIntNativeNeg):
@@ -1858,7 +1946,7 @@ void ExactReal::mulNodeSlow(const Node::Metadata& node) {
         case nodePair(Tag::Rat64Neg, TypeIntNativeNeg):
         case nodePair(Tag::BigInt,   TypeIntNativeNeg):
         case nodePair(Tag::BigRat,   TypeIntNativeNeg):
-            mulU64Mag(NativeIntegerNode::downcast(node).payload, true);
+            mulU64Mag<true>(NativeIntegerNode::downcast(node).payload);
             return;
         case nodePair(Tag::Int64Pos, TypeRatNativePos):
         case nodePair(Tag::Int64Neg, TypeRatNativePos):
@@ -1867,7 +1955,7 @@ void ExactReal::mulNodeSlow(const Node::Metadata& node) {
         case nodePair(Tag::BigInt,   TypeRatNativePos):
         case nodePair(Tag::BigRat,   TypeRatNativePos): {
             const NativeRational p = NativeRationalNode::downcast(node).payload;
-            mulRat64(p.num, p.den, false);
+            mulRat64<false>(p.num, p.den);
             return;
         }
         case nodePair(Tag::Int64Pos, TypeRatNativeNeg):
@@ -1877,7 +1965,7 @@ void ExactReal::mulNodeSlow(const Node::Metadata& node) {
         case nodePair(Tag::BigInt,   TypeRatNativeNeg):
         case nodePair(Tag::BigRat,   TypeRatNativeNeg): {
             const NativeRational p = NativeRationalNode::downcast(node).payload;
-            mulRat64(p.num, p.den, true);
+            mulRat64<true>(p.num, p.den);
             return;
         }
         case nodePair(Tag::Int32Pos, TypeIntBig):
@@ -1918,6 +2006,8 @@ const Node::Metadata& ExactReal::memoise(Node::NodePool& pool) {
     using namespace Node;
 
     switch(tag){
+        case Tag::Zero:
+            return Integer::getStaticMemoisedPositive(0).metadata;
         case Tag::Int32Pos:
             return Integer::memoiseIntPositive(s.u32, pool);
         case Tag::Int32Neg:

@@ -10,20 +10,22 @@
 
 namespace KiCAS2 {
 
-/// Mutable, stack-friendly exact real number accumulator with a 10-state sign-in-tag ladder:
+/// Mutable, stack-friendly exact real number accumulator with an 11-state sign-in-tag ladder:
+///   Zero
 ///   Int32Pos / Int32Neg -> Int64Pos / Int64Neg -> BigInt (__mpz_struct)
 ///   Rat32Pos / Rat32Neg -> Rat64Pos / Rat64Neg -> BigRat (__mpq_struct)
 ///
 /// Design:
-/// - Sign is folded into the tag for all native tiers (LSB = 1 iff negative), so magnitudes are
-///   unsigned (`uint32_t` / `uint64_t`), matching `NativeIntegerNode` and `NativeRational` 1-to-1
-///   with zero `abs()` calls and full unsigned dynamic range.
-/// - Zero is canonically `Tag::Int32Pos` with `u32 == 0`.
+/// - `Tag::Zero` is its own tag, so all nonzero native tiers are strictly positive magnitudes
+///   (`u32 >= 1`, `u64 > UINT32_MAX`, `num >= 1`, `den >= 1`) and multiplication can never shrink
+///   or produce zero on nonzero operands.
+/// - Sign is folded into the tag for all nonzero native tiers (`tag < Tag::Zero`, LSB = 1 iff
+///   negative) and dispatched statically via `template<bool>` helpers in the jump tables.
 /// - **Delayed normalisation:** `Rat32*` and `Rat64*` accumulate unreduced (`num >= 1, den >= 1`),
 ///   deferring `std::gcd` until a tier boundary would overflow, `reduce()` is called, or
 ///   `memoise(pool)` canonicalises the final result.
 /// - `__mpz_struct` and `__mpq_struct` live directly in the union (no second-level heap wrapper).
-/// - Single-switch dense double dispatch (`10 x 10` for `ExactReal`, `10 x 7` for `Node::Metadata`)
+/// - Single-switch dense double dispatch (`11 x 11` for `ExactReal`, `11 x 7` for `Node::Metadata`)
 ///   with cold GMP paths hoisted into `noinline` helpers.
 class ExactReal {
 public:
@@ -36,8 +38,9 @@ public:
         Int64Neg = 5,
         Rat64Pos = 6,
         Rat64Neg = 7,
-        BigInt   = 8,
-        BigRat   = 9,
+        Zero     = 8,
+        BigInt   = 9,
+        BigRat   = 10,
     };
 
     struct Rat32Data {
@@ -63,7 +66,7 @@ private:
     };
 
     Storage s;
-    Tag tag = Tag::Int32Pos;
+    Tag tag = Tag::Zero;
 
     static constexpr bool isNativeNeg(Tag t) noexcept {
         return (static_cast<uint8_t>(t) & 1U) != 0U;
@@ -78,58 +81,79 @@ private:
         else if(tag == Tag::BigRat) mpq_clear(&s.q);
     }
 
-    void setZero() noexcept {
-        s.u32 = 0;
-        tag = Tag::Int32Pos;
-    }
+    void setZero() noexcept { tag = Tag::Zero; }
 
-    void setU32(uint32_t mag, bool negative) noexcept {
+    template<bool Neg>
+    void setU32NonZero(uint32_t mag) NOEXCEPT_IN_RELEASE {
+        ASSERT(mag != 0);
         s.u32 = mag;
-        tag = (negative && mag != 0) ? Tag::Int32Neg : Tag::Int32Pos;
+        tag = Neg ? Tag::Int32Neg : Tag::Int32Pos;
     }
 
-    void setU64(uint64_t mag, bool negative) NOEXCEPT_IN_RELEASE {
+    template<bool Neg>
+    void setU64NonZero(uint64_t mag) NOEXCEPT_IN_RELEASE {
         ASSERT(tag != Tag::BigInt && tag != Tag::BigRat);
+        ASSERT(mag != 0);
         if(mag <= UINT32_MAX) [[likely]] {
-            setU32(static_cast<uint32_t>(mag), negative);
+            s.u32 = static_cast<uint32_t>(mag);
+            tag = Neg ? Tag::Int32Neg : Tag::Int32Pos;
         }else{
             s.u64 = mag;
-            tag = negative ? Tag::Int64Neg : Tag::Int64Pos;
+            tag = Neg ? Tag::Int64Neg : Tag::Int64Pos;
         }
+    }
+
+    template<bool Neg>
+    void setU64(uint64_t mag) NOEXCEPT_IN_RELEASE {
+        if(mag == 0) setZero();
+        else setU64NonZero<Neg>(mag);
     }
 
     void setSignedI64(int64_t v) NOEXCEPT_IN_RELEASE {
-        if(v >= 0){
-            setU64(static_cast<uint64_t>(v), false);
-        }else{
+        if(v > 0){
+            setU64NonZero<false>(static_cast<uint64_t>(v));
+        }else if(v < 0){
             const uint64_t mag = static_cast<uint64_t>(-(v + 1)) + 1ULL;
-            setU64(mag, true);
+            setU64NonZero<true>(mag);
+        }else{
+            setZero();
         }
     }
 
-    void setRatU64Unreduced(uint64_t num, uint64_t den, bool negative) NOEXCEPT_IN_RELEASE;
-    void setRatU64(uint64_t num, uint64_t den, bool negative) NOEXCEPT_IN_RELEASE;
+    template<bool Neg> void setRatU64Unreduced(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE;
+    template<bool Neg> void setRatU64(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE;
+    template<bool Neg> void setU128NonZero(uint64_t hi, uint64_t lo);
     void setRatU128(uint64_t hi, uint64_t lo, uint64_t den, bool negative);
-    void setU128(uint64_t hi, uint64_t lo, bool negative);
     void promoteToBigInt();
     void promoteToBigRat();
 
-    void addU64(uint64_t mag, bool negative);
-    void addRat32(uint32_t num, uint32_t den, bool negative);
-    void addRat64(uint64_t num, uint64_t den, bool negative);
+    template<bool RhsNeg> void addU64(uint64_t mag);
+    template<bool RhsNeg> void addRat32(uint32_t num, uint32_t den);
+    template<bool RhsNeg> void addRat64(uint64_t num, uint64_t den);
     void addBigInt(const __mpz_struct& rhs);
     void addBigRat(const __mpq_struct& rhs);
     void addU64ToBig(uint64_t mag, bool negative);
     void addRatU64ToBig(uint64_t num, uint64_t den, bool negative);
     void subBigIntFromRat(const __mpz_struct& rhs);
 
-    void mulU64Mag(uint64_t mag, bool negative);
-    void mulRat32(uint32_t num, uint32_t den, bool negative);
-    void mulRat64(uint64_t num, uint64_t den, bool negative);
+    template<bool RhsNeg> void mulU64Mag(uint64_t mag);
+    template<bool RhsNeg> void mulRat32(uint32_t num, uint32_t den);
+    template<bool RhsNeg> void mulRat64(uint64_t num, uint64_t den);
     void mulBigInt(const __mpz_struct& rhs);
     void mulBigRat(const __mpq_struct& rhs);
     void mulU64ToBig(uint64_t mag, bool negative);
     void mulRatU64ToBig(uint64_t num, uint64_t den, bool negative);
+
+    template<bool LhsNeg> void addRat32NodeSame(const Node::Metadata& node);
+    template<bool LhsNeg> void addRat32NodeOpp(const Node::Metadata& node);
+    template<bool LhsNeg> void addRat32IntNodeSame(uint64_t mag);
+    template<bool LhsNeg> void addRat32IntNodeOpp(uint64_t mag);
+    template<bool LhsNeg> void addRat64IntNodeSame(uint64_t mag);
+    template<bool LhsNeg> void addRat64IntNodeOpp(uint64_t mag);
+    template<bool LhsNeg> void addRat64NodeSame(const Node::Metadata& node);
+    template<bool LhsNeg> void addRat64NodeOpp(const Node::Metadata& node);
+    template<bool ResNeg, bool RhsNeg> void mulRat32Node(const Node::Metadata& node);
+    template<bool ResNeg, bool RhsNeg> void mulInt32RatNode(const Node::Metadata& node);
 
     void addNodeSlow(const Node::Metadata& node);
     void mulNodeSlow(const Node::Metadata& node);
@@ -138,13 +162,14 @@ public:
     constexpr ExactReal() noexcept = default;
 
     explicit ExactReal(int32_t v) noexcept {
-        if(v >= 0){
+        if(v > 0){
             s.u32 = static_cast<uint32_t>(v);
             tag = Tag::Int32Pos;
-        }else{
-            const uint32_t mag = static_cast<uint32_t>(-(v + 1)) + 1U;
-            s.u32 = mag;
+        }else if(v < 0){
+            s.u32 = static_cast<uint32_t>(-(v + 1)) + 1U;
             tag = Tag::Int32Neg;
+        }else{
+            tag = Tag::Zero;
         }
     }
 
@@ -160,6 +185,7 @@ public:
             case Tag::Int64Neg: s.u64 = other.s.u64; break;
             case Tag::Rat64Pos:
             case Tag::Rat64Neg: s.r64 = other.s.r64; break;
+            case Tag::Zero:     break;
             case Tag::BigInt:   s.z   = other.s.z;   break;
             case Tag::BigRat:   s.q   = other.s.q;   break;
         }
@@ -179,6 +205,7 @@ public:
                 case Tag::Int64Neg: s.u64 = other.s.u64; break;
                 case Tag::Rat64Pos:
                 case Tag::Rat64Neg: s.r64 = other.s.r64; break;
+                case Tag::Zero:     break;
                 case Tag::BigInt:   s.z   = other.s.z;   break;
                 case Tag::BigRat:   s.q   = other.s.q;   break;
             }
@@ -198,7 +225,7 @@ public:
     Tag getTag() const noexcept { return tag; }
 
     bool isZero() const noexcept {
-        return (tag == Tag::Int32Pos && s.u32 == 0) ||
+        return tag == Tag::Zero ||
                (tag == Tag::BigInt && mpz_sgn(&s.z) == 0) ||
                (tag == Tag::BigRat && mpq_sgn(&s.q) == 0);
     }
@@ -226,7 +253,8 @@ public:
     }
 
     bool isNegative() const noexcept {
-        if(tag < Tag::BigInt) return isNativeNeg(tag);
+        if(tag < Tag::Zero) return isNativeNeg(tag);
+        if(tag == Tag::Zero) return false;
         return (tag == Tag::BigInt) ? (mpz_sgn(&s.z) < 0) : (mpq_sgn(&s.q) < 0);
     }
 
@@ -236,6 +264,7 @@ public:
             case Tag::Int32Neg:
             case Tag::Int64Pos:
             case Tag::Int64Neg:
+            case Tag::Zero:
             case Tag::BigInt:
                 return true;
             case Tag::Rat32Pos:
@@ -278,14 +307,13 @@ public:
                         const uint64_t sum = static_cast<uint64_t>(s.u32) + b;
                         if(sum <= UINT32_MAX) [[likely]] s.u32 = static_cast<uint32_t>(sum);
                         else { s.u64 = sum; tag = static_cast<Tag>(static_cast<uint8_t>(tag) + 4U); }
+                    }else if(s.u32 > b){
+                        s.u32 -= b;
+                    }else if(s.u32 < b){
+                        s.u32 = b - s.u32;
+                        tag = flipNativeSign(tag);
                     }else{
-                        if(s.u32 >= b){
-                            s.u32 -= b;
-                            if(s.u32 == 0) tag = Tag::Int32Pos;
-                        }else{
-                            s.u32 = b - s.u32;
-                            tag = flipNativeSign(tag);
-                        }
+                        setZero();
                     }
                     return;
                 }
@@ -300,8 +328,8 @@ public:
             if(dt <= 1U) [[likely]] {
                 const uint64_t mag = Node::NativeIntegerNode::downcast(node).payload;
                 if(mag <= UINT32_MAX) [[likely]] {
+                    // Both operands are strictly >= 1: product can never be 0.
                     const uint64_t prod = static_cast<uint64_t>(s.u32) * mag;
-                    if(prod == 0){ setZero(); return; }
                     const uint8_t neg = (static_cast<uint8_t>(tag) ^ static_cast<uint8_t>(dt)) & 1U;
                     if(prod <= UINT32_MAX) [[likely]] {
                         s.u32 = static_cast<uint32_t>(prod);
