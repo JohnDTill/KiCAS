@@ -109,6 +109,8 @@ private:
     void addRat32(int32_t num, int32_t den);
     void addBigInt(const __mpz_struct& rhs);
     void addBigRat(const __mpq_struct& rhs);
+    void addRatU64Big(uint64_t num, uint64_t den, bool negative);
+    void subBigIntFromRat(const __mpz_struct& rhs);
 
     void mulI64(int64_t rhs);
     void mulU64Signed(uint64_t mag, bool negative);
@@ -116,6 +118,7 @@ private:
     void mulRat32(int32_t num, int32_t den);
     void mulBigInt(const __mpz_struct& rhs);
     void mulBigRat(const __mpq_struct& rhs);
+    void mulRatU64Big(uint64_t num, uint64_t den, bool negative);
 
     void addNodeSlow(const Node::Metadata& node);
     void mulNodeSlow(const Node::Metadata& node);
