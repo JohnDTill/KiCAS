@@ -6,6 +6,7 @@ E,Constant,
 MatrixTranspose,Unary,
 MatrixPsuedoInverse,Unary,
 ScalarPower,Binary,
+ScalarFrac,Binary,
 MatrixPower,Binary,
 ScalarAdd,N-ary,Y
 ScalarMul,N-ary,Y

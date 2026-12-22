@@ -169,6 +169,16 @@ static void powerAppendTypesetRational(std::string& out, const BinaryNode& n, Ty
     }
 }
 
+static void fracAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    const BinaryNode& n = BinaryNode::downcast(node);
+    out += "⁜frac⏴";
+    ctx.prec = PrecNone;
+    appendTypeset(out, *n.lhs, ctx);
+    out += "⏵⏴";
+    appendTypeset(out, *n.rhs, ctx);
+    out += "⏵";
+}
+
 static void powerAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
     ASSERT(ctx.prec <= PrecPow);  // No need to wrap since top precedence
 
@@ -471,6 +481,7 @@ static void appendTypeset(std::string& out, const Metadata& node, TypesetContext
         case TypeScalarAdd: naryAppendTypeset<PrecAdd, " + ", true>(out, node, ctx); break;
         case TypeScalarMul: multiplicationAppendTypeset<is_term>(out, node, ctx); break;
         case TypeScalarPower: powerAppendTypeset(out, node, ctx); break;
+        case TypeScalarFrac: fracAppendTypeset(out, node, ctx); break;
         case TypeSymbol: out += SymbolNode::downcast(node).str; break;
         case TypeRatNativeNeg: natratAppendTypeset<is_term, true>(out, node); break;
         case TypeRatNativePos: natratAppendTypeset<false, false>(out, node); break;
