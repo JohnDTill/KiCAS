@@ -68,6 +68,8 @@ set(SRC_FILES
     ${INC}/symbolic/ki_cas_polynomial_flint.h
     ${SRC}/symbolic/ki_cas_scalar_algebra.cpp
     ${INC}/symbolic/ki_cas_scalar_algebra.h
+    ${SRC}/symbolic/ki_cas_trigonometry.cpp
+    ${INC}/symbolic/ki_cas_trigonometry.h
     ${INC}/ki_cas_test_hooks.h
     ${INC}/ki_cas_typesetting_flags.h
 )
@@ -157,6 +159,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/unittest/test_boolean_algebra.cpp
         test/unittest/test_real_value.cpp
         test/unittest/test_scalar_algebra.cpp
+        test/unittest/test_trigonometry.cpp
     )
     target_compile_definitions(Tests PRIVATE TEST_BUILD)
     if(CONFIRM_32BIT)
@@ -182,6 +185,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/benchmark/unit_benchmark/benchmark_boolean_algebra.cpp
         test/benchmark/unit_benchmark/benchmark_real_value.cpp
         test/benchmark/unit_benchmark/benchmark_scalar_algebra.cpp
+        test/benchmark/unit_benchmark/benchmark_trigonometry.cpp
     )
     target_compile_definitions(Benchmarks PRIVATE TEST_BUILD)
     set_property(TARGET Benchmarks PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)

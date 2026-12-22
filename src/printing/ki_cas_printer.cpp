@@ -179,6 +179,14 @@ static void fracAppendTypeset(std::string& out, const Metadata& node, TypesetCon
     out += "⏵";
 }
 
+static void funcAppendTypeset(std::string& out, std::string_view name, const Metadata& node, TypesetContext ctx) {
+    out += name;
+    out += '(';
+    ctx.prec = PrecNone;
+    appendTypeset(out, UnaryNode::getChild(node), ctx);
+    out += ')';
+}
+
 static void powerAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
     ASSERT(ctx.prec <= PrecPow);  // No need to wrap since top precedence
 
@@ -482,6 +490,9 @@ static void appendTypeset(std::string& out, const Metadata& node, TypesetContext
         case TypeScalarMul: multiplicationAppendTypeset<is_term>(out, node, ctx); break;
         case TypeScalarPower: powerAppendTypeset(out, node, ctx); break;
         case TypeScalarFrac: fracAppendTypeset(out, node, ctx); break;
+        case TypeCos: funcAppendTypeset(out, "cos", node, ctx); break;
+        case TypeArccos: funcAppendTypeset(out, "arccos", node, ctx); break;
+        case TypeArctan: funcAppendTypeset(out, "arctan", node, ctx); break;
         case TypeSymbol: out += SymbolNode::downcast(node).str; break;
         case TypeRatNativeNeg: natratAppendTypeset<is_term, true>(out, node); break;
         case TypeRatNativePos: natratAppendTypeset<false, false>(out, node); break;

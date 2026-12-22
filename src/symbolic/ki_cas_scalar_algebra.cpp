@@ -12,6 +12,7 @@
 #include "ki_cas_node_rationals.h"
 #include "ki_cas_node_unary.h"
 #include "ki_cas_polynomial_flint.h"
+#include "ki_cas_trigonometry.h"
 
 #include <array>
 #include <cmath>
@@ -283,6 +284,7 @@ struct MulFoldInfo {
     bool has_power = false;
     bool has_frac = false;
     bool has_add = false;
+    bool has_cos = false;
 };
 
 /// Fold all numeric nodes (exact and float) out of `frame` using `RealValue::mulNode`
@@ -300,6 +302,7 @@ MulFoldInfo foldMulNumbers(NodeStack::Frame& frame) {
             if(t == TypeScalarPower) info.has_power = true;
             else if(t == TypeScalarFrac) info.has_frac = true;
             else if(t == TypeScalarAdd) info.has_add = true;
+            else if(t == TypeCos) info.has_cos = true;
             s[write++] = node;
         }
     }
@@ -915,6 +918,40 @@ const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, 
             return *frac;
     }
 
+    // Product-to-sum: cos(A) * cos(B) ⇒ (1/2) * (cos(A - B) + cos(A + B))
+    if(fold.has_cos || frame.size() != before_collect){
+        const size_t n_cur = frame.size();
+        size_t first_cos = n_cur;
+        size_t second_cos = n_cur;
+        for(size_t i = 0; i < n_cur; ++i){
+            if(frame[i]->type == TypeCos){
+                if(first_cos == n_cur){
+                    first_cos = i;
+                }else{
+                    second_cos = i;
+                    break;
+                }
+            }
+        }
+        if(second_cos < n_cur){
+            const Metadata& a = UnaryNode::getChild(*frame[first_cos]);
+            const Metadata& b = UnaryNode::getChild(*frame[second_cos]);
+            const Metadata& sum = scalarAdd(
+                scalarCos(scalarSub(a, b, stack, pool), stack, pool),
+                scalarCos(scalarAdd(a, b, stack, pool), stack, pool),
+                stack, pool);
+            if(sum.type == TypeZero) return Integer::getStaticMemoisedPositive(0);
+            literal_coeff.mulNode(Rational::getStaticMemoisedPositive(1, 2));
+            auto next_frame = stack.frame();
+            if(literal_coeff.isFloat() || !literal_coeff.isOne()) next_frame.push(literal_coeff.memoise(pool));
+            for(size_t i = 0; i < n_cur; ++i){
+                if(i == first_cos) next_frame.push(sum);
+                else if(i != second_cos) next_frame.push(*frame[i]);
+            }
+            return scalarMul(next_frame, stack, pool);
+        }
+    }
+
     // Distribute over ADD factors directly into a single sum frame (avoids intermediate ADD nodes).
     if(fold.has_add || frame.size() != before_collect){
         constexpr size_t kMaxDirectAdds = 16;
@@ -1148,7 +1185,8 @@ const Metadata& scalarMul(const Metadata& lhs, const Metadata& rhs, NodeStack& s
         return Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(pair, 2), pool);
     }
     if(!l_num && !r_num && &lhs != &rhs &&
-       isSimpleMulAtom(lhs.type) && isSimpleMulAtom(rhs.type)){
+       isSimpleMulAtom(lhs.type) && isSimpleMulAtom(rhs.type) &&
+       !(lhs.type == TypeCos && rhs.type == TypeCos)){
         const Metadata* pair[2] = {&lhs, &rhs};
         return Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(pair, 2), pool);
     }
@@ -1311,6 +1349,13 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
                 : Integer::memoiseIntNegative(r.num, pool).metadata;
             return scalarPow(*root, int_exp, stack, pool);
         }
+    }
+
+    // Cosine power reduction: cos(θ)^n ⇒ Fourier sum for positive integer 2 <= n <= 60
+    if(base.type == TypeCos && exp.type == TypeIntNativePos){
+        const uint64_t n = NativeIntegerNode::downcast(exp).payload;
+        if(n <= 60ULL)
+            return scalarCosPowerReduction(UnaryNode::getChild(base), n, stack, pool);
     }
 
     // Expand positive integer power of ADD: (t_1 + ... + t_k)^n
