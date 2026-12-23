@@ -179,12 +179,87 @@ static void fracAppendTypeset(std::string& out, const Metadata& node, TypesetCon
     out += "⏵";
 }
 
+static bool needsPostfixBaseParens(const Metadata& base) noexcept {
+    switch(base.type){
+        case TypeScalarAdd:
+        case TypeScalarMul:
+        case TypeMatrixAdd:
+        case TypeMatrixMul:
+        case TypeScalarPower:
+        case TypeMatrixPower:
+        case TypeScalarFrac:
+        case TypeRatNativePos:
+        case TypeRatNativeNeg:
+        case TypeRatBig:
+        case TypeIntNativeNeg:
+        case TypeFactorial:
+        case TypeMod:
+        case TypeMatrixTranspose:
+        case TypeMatrixPsuedoInverse:
+        case TypeBinaryDecisionDiagram:
+            return true;
+        case TypeIntBig:
+            return mpz_sgn(&BigIntegerNode::downcast(base).payload) < 0;
+        case TypeFloat:
+            return FloatNode::downcast(base).payload < 0.0;
+        default:
+            return false;
+    }
+}
+
+static void appendPostfixBase(std::string& out, const Metadata& base, TypesetContext ctx) {
+    if(needsPostfixBaseParens(base)){
+        out += '(';
+        ctx.prec = PrecNone;
+        appendTypeset(out, base, ctx);
+        out += ')';
+    }else{
+        ctx.prec = PrecPow;
+        appendTypeset(out, base, ctx);
+    }
+}
+
 static void funcAppendTypeset(std::string& out, std::string_view name, const Metadata& node, TypesetContext ctx) {
     out += name;
     out += '(';
     ctx.prec = PrecNone;
     appendTypeset(out, UnaryNode::getChild(node), ctx);
     out += ')';
+}
+
+static void factorialAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    appendPostfixBase(out, UnaryNode::getChild(node), ctx);
+    out += '!';
+}
+
+static void binomialAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    const BinaryNode& n = BinaryNode::downcast(node);
+    ctx.prec = PrecNone;
+    out += '(';
+    appendTypeset(out, *n.lhs, ctx);
+    out += '|';
+    appendTypeset(out, *n.rhs, ctx);
+    out += ')';
+}
+
+static void bracketAppendTypeset(
+    std::string& out, std::string_view open, std::string_view close, const Metadata& node, TypesetContext ctx) {
+    out += open;
+    ctx.prec = PrecNone;
+    appendTypeset(out, UnaryNode::getChild(node), ctx);
+    out += close;
+}
+
+static void modAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    const BinaryNode& n = BinaryNode::downcast(node);
+    const bool wrap = ctx.prec > PrecAdd;
+    if(wrap) out += '(';
+    ctx.prec = PrecMul;
+    appendTypeset(out, *n.lhs, ctx);
+    out += '%';
+    ctx.prec = PrecPow;
+    appendTypeset(out, *n.rhs, ctx);
+    if(wrap) out += ')';
 }
 
 static void powerAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
@@ -494,6 +569,12 @@ static void appendTypeset(std::string& out, const Metadata& node, TypesetContext
         case TypeArccos: funcAppendTypeset(out, "arccos", node, ctx); break;
         case TypeArctan: funcAppendTypeset(out, "arctan", node, ctx); break;
         case TypeLn: funcAppendTypeset(out, "ln", node, ctx); break;
+        case TypeSgn: funcAppendTypeset(out, "sgn", node, ctx); break;
+        case TypeFactorial: factorialAppendTypeset(out, node, ctx); break;
+        case TypeCeil: bracketAppendTypeset(out, "⌈", "⌉", node, ctx); break;
+        case TypeFloor: bracketAppendTypeset(out, "⌊", "⌋", node, ctx); break;
+        case TypeBinomial: binomialAppendTypeset(out, node, ctx); break;
+        case TypeMod: modAppendTypeset(out, node, ctx); break;
         case TypeSymbol: out += SymbolNode::downcast(node).str; break;
         case TypeRatNativeNeg: natratAppendTypeset<is_term, true>(out, node); break;
         case TypeRatNativePos: natratAppendTypeset<false, false>(out, node); break;
