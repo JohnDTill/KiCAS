@@ -89,6 +89,20 @@ private:
 
     void setZero() noexcept { tag = Tag::Zero; }
 
+    void normalizeBigIntZero() noexcept {
+        if(mpz_sgn(&s.z) == 0){
+            mpz_clear(&s.z);
+            setZero();
+        }
+    }
+
+    void normalizeBigRatZero() noexcept {
+        if(mpq_sgn(&s.q) == 0){
+            mpq_clear(&s.q);
+            setZero();
+        }
+    }
+
     template<bool Neg>
     void setU32NonZero(uint32_t mag) NOEXCEPT_IN_RELEASE {
         ASSERT(mag != 0);
@@ -247,9 +261,7 @@ public:
 
     bool isZero() const noexcept {
         return tag == Tag::Zero ||
-               (tag == Tag::Float && s.fp == static_cast<FloatingPoint>(0.0)) ||
-               (tag == Tag::BigInt && mpz_sgn(&s.z) == 0) ||
-               (tag == Tag::BigRat && mpq_sgn(&s.q) == 0);
+               (tag == Tag::Float && s.fp == static_cast<FloatingPoint>(0.0));
     }
 
     bool isOne() const noexcept {

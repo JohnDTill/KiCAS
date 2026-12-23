@@ -37,6 +37,13 @@ consteval std::array<uint8_t, 256> buildSmallestPrimeFactorTable() noexcept {
 /// 256-byte compile-time smallest-prime-factor table (4 cache lines, zero DLL calls for n <= 255).
 inline constexpr std::array<uint8_t, 256> kSmallestPrimeFactor = detail::buildSmallestPrimeFactorTable();
 
+/// Maximum number of distinct prime factors of any uint64_t (2*3*5*...*47 > 2^64).
+inline constexpr size_t kMaxU64PrimeFactors = 16;
+
+/// Factor a positive 64-bit integer into ascending prime powers into a caller-supplied stack buffer.
+/// Returns the number of distinct prime factors written (at most 15).
+size_t factorU64(uint64_t n, PrimePower out[kMaxU64PrimeFactors]);
+
 /// Factor a positive 64-bit integer into ascending prime powers, appending to `out`.
 /// Uses `kSmallestPrimeFactor` for n <= 255 and FLINT `n_factor` for larger values.
 void factorU64(uint64_t n, std::vector<PrimePower>& out);

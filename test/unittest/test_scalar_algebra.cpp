@@ -511,5 +511,26 @@ TEST_CASE("Scalar Algebra - Floating-Point Folding") {
     REQUIRE(scalarDiv(float_sum, xp1, stack, pool).type == TypeScalarFrac);
     REQUIRE(scalarSqrt(scalarAdd(scalarPow(x, _2, stack, pool), float_sum, stack, pool), stack, pool).type == TypeScalarPower);
 
+    // Denominator sign normalisation ignores float constant terms: 1 / (2.0 - x) normalises -x to +x
+    const Metadata& two_minus_x = scalarSub(f2_0, x, stack, pool);
+    const Metadata& inv_tmx = scalarReciprocal(two_minus_x, stack, pool);
+    REQUIRE(inv_tmx.type == TypeScalarFrac);
+    REQUIRE(BinaryNode::downcast(inv_tmx).lhs == &Integer::getStaticMemoisedNegative(1).metadata);
+
+    // Negative BigInt exponent on symbolic base hoists into a cancelling fraction: x^(-B) * x^B == 1
+    {
+        NodePool big_pool;
+        NodeStack big_stack;
+        const Metadata& bx = Symbol::createSymbol("x", big_pool);
+        mpz_t big_z;
+        mpz_init_set_ui(big_z, 1);
+        mpz_mul_2exp(big_z, big_z, 80);
+        const Metadata& big_pos = Integer::memoiseIntWithOwnership(*big_z, big_pool);
+        const Metadata& big_neg = scalarNeg(big_pos, big_stack, big_pool);
+        REQUIRE(scalarPow(bx, big_neg, big_stack, big_pool).type == TypeScalarFrac);
+        REQUIRE(scalarMul(scalarPow(bx, big_neg, big_stack, big_pool), scalarPow(bx, big_pos, big_stack, big_pool), big_stack, big_pool) ==
+                Integer::getStaticMemoisedPositive(1));
+    }
+
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }

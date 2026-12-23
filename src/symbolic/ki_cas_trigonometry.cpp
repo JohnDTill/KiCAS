@@ -337,18 +337,6 @@ bool isNegPiOverTwo(const Metadata& node) noexcept {
     return &node == &NEG_PI_OVER_2.metadata;
 }
 
-/// If `in` is `ARCCOS(u) + π/2`, return `&u`; else `nullptr`.
-const Metadata* matchInversePlusPiOverTwo(const Metadata& in, Type inv_type) noexcept {
-    if(in.type != TypeScalarAdd) return nullptr;
-    const NaryNode& add = NaryNode::downcast(in);
-    if(add.nargs != 2) return nullptr;
-    if(isPiOverTwo(*add.args[0]) && add.args[1]->type == inv_type)
-        return &UnaryNode::getChild(*add.args[1]);
-    if(isPiOverTwo(*add.args[1]) && add.args[0]->type == inv_type)
-        return &UnaryNode::getChild(*add.args[0]);
-    return nullptr;
-}
-
 /// Evaluate `cos(in)` where `in` contains a `PI` term with exact numeric coefficient `phase`.
 const Metadata& cosWithPhase(
     const Metadata& in_arg,
@@ -397,13 +385,22 @@ const Metadata& cosWithPhase(
         // cos(arctan(u)) = 1 / √(1 + u²)
         const Metadata& u = UnaryNode::getChild(*in);
         result = &scalarReciprocal(scalarSqrt(scalarAdd(one, scalarPow(u, two, stack, pool), stack, pool), stack, pool), stack, pool);
-    }else if(const Metadata* u = matchInversePlusPiOverTwo(*in, TypeArccos)){
-        // cos(arccos(u) + π/2) = -sin(arccos(u)) = -√(1 - u²)
-        result = &scalarNeg(scalarSqrt(scalarSub(one, scalarPow(*u, two, stack, pool), stack, pool), stack, pool), stack, pool);
-    }else if(const Metadata* u = matchInversePlusPiOverTwo(*in, TypeArctan)){
-        // cos(arctan(u) + π/2) = -sin(arctan(u)) = -u / √(1 + u²)
-        const Metadata& denom = scalarSqrt(scalarAdd(one, scalarPow(*u, two, stack, pool), stack, pool), stack, pool);
-        result = &scalarNeg(scalarDiv(*u, denom, stack, pool), stack, pool);
+    }else if(in->type == TypeScalarAdd && NaryNode::downcast(*in).nargs == 2){
+        const NaryNode& add = NaryNode::downcast(*in);
+        const Metadata* other = isPiOverTwo(*add.args[0]) ? add.args[1]
+                              : (isPiOverTwo(*add.args[1]) ? add.args[0] : nullptr);
+        if(other && other->type == TypeArccos){
+            // cos(arccos(u) + π/2) = -sin(arccos(u)) = -√(1 - u²)
+            const Metadata& u = UnaryNode::getChild(*other);
+            result = &scalarNeg(scalarSqrt(scalarSub(one, scalarPow(u, two, stack, pool), stack, pool), stack, pool), stack, pool);
+        }else if(other && other->type == TypeArctan){
+            // cos(arctan(u) + π/2) = -sin(arctan(u)) = -u / √(1 + u²)
+            const Metadata& u = UnaryNode::getChild(*other);
+            const Metadata& denom = scalarSqrt(scalarAdd(one, scalarPow(u, two, stack, pool), stack, pool), stack, pool);
+            result = &scalarNeg(scalarDiv(u, denom, stack, pool), stack, pool);
+        }else{
+            result = &Unary::memoiseUnary<TypeCos>(*in, pool).metadata;
+        }
     }else{
         result = &Unary::memoiseUnary<TypeCos>(*in, pool).metadata;
     }
@@ -416,6 +413,44 @@ const Metadata& cosWithPhase(
 const Metadata& scalarCos(const Metadata& arg, NodeStack& stack, NodePool& pool) {
     if(arg.type == TypeFloat)
         return Float::memoiseFloat(std::cos(FloatNode::downcast(arg).payload), pool);
+
+    // Single-pass handling for TypeScalarAdd (hot path for every sin(x) = -cos(x + π/2)):
+    // finds both the canonical sign term and any PI phase term in one scan.
+    if(arg.type == TypeScalarAdd){
+        const NaryNode& add = NaryNode::downcast(arg);
+        const Metadata* min_term = nullptr;
+        const Metadata* phase = nullptr;
+        size_t phase_idx = add.nargs;
+        for(size_t i = 0; i < add.nargs; ++i){
+            const Metadata* term = add.args[i];
+            const Metadata* p = nullptr;
+            if(extractPiPhaseTerm(*term, p)){
+                if(phase == nullptr){
+                    phase = p;
+                    phase_idx = i;
+                }
+                continue;
+            }
+            if(min_term == nullptr || termVarLess(*term, *min_term))
+                min_term = term;
+        }
+        if(min_term != nullptr && termHasNegativeCoeff(*min_term)){
+            const Metadata& neg_arg = scalarNeg(arg, stack, pool);
+            if(phase != nullptr && neg_arg.type == TypeScalarAdd){
+                const NaryNode& nadd = NaryNode::downcast(neg_arg);
+                const Metadata* nphase = nullptr;
+                for(size_t i = 0; i < nadd.nargs; ++i){
+                    if(extractPiPhaseTerm(*nadd.args[i], nphase))
+                        return cosWithPhase(neg_arg, *nphase, i, /*phase_only=*/false, stack, pool);
+                }
+            }
+            return Unary::memoiseUnary<TypeCos>(neg_arg, pool);
+        }
+        if(phase != nullptr)
+            return cosWithPhase(arg, *phase, phase_idx, /*phase_only=*/false, stack, pool);
+        return Unary::memoiseUnary<TypeCos>(arg, pool);
+    }
+
     const Metadata* in = &arg;
     if(shouldNegateTrigArg(*in))
         in = &scalarNeg(*in, stack, pool);
@@ -439,15 +474,6 @@ const Metadata& scalarCos(const Metadata& arg, NodeStack& stack, NodePool& pool)
             const Metadata* phase = nullptr;
             if(extractPiPhaseTerm(*in, phase))
                 return cosWithPhase(*in, *phase, 0, /*phase_only=*/true, stack, pool);
-            break;
-        }
-        case TypeScalarAdd: {
-            const NaryNode& add = NaryNode::downcast(*in);
-            const Metadata* phase = nullptr;
-            for(size_t i = 0; i < add.nargs; ++i){
-                if(extractPiPhaseTerm(*add.args[i], phase))
-                    return cosWithPhase(*in, *phase, i, /*phase_only=*/false, stack, pool);
-            }
             break;
         }
         default:
@@ -492,6 +518,7 @@ const Metadata& scalarArccos(const Metadata& arg, NodeStack& stack, NodePool& po
     if(arg.type == TypeFloat)
         return Float::memoiseFloat(std::acos(FloatNode::downcast(arg).payload), pool);
 
+    // Principal-branch symbolic inverse (analogous to sqrt(x^2) -> x).
     if(arg.type == TypeCos) return UnaryNode::getChild(arg);
     if(&arg == &Integer::getStaticMemoisedPositive(0).metadata) return PI_OVER_2;
     if(&arg == &Integer::getStaticMemoisedPositive(1).metadata) return Integer::getStaticMemoisedPositive(0);
