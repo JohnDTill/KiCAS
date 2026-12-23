@@ -297,6 +297,7 @@ void flattenCommutativeInto(
 struct MulFoldInfo {
     RealValue coeff{1};
     bool has_numeric_root = false;
+    bool has_sgn_sq = false;
     bool has_frac = false;
     bool has_add = false;
     bool has_cos = false;
@@ -316,6 +317,7 @@ MulFoldInfo foldMulNumbers(NodeStack::Frame& frame) {
         }else{
             if(t == TypeScalarPower){
                 if(isNumericRoot(*node)) info.has_numeric_root = true;
+                else if(BinaryNode::downcast(*node).lhs->type == TypeSgn) info.has_sgn_sq = true;
             }else if(t == TypeScalarFrac){
                 info.has_frac = true;
             }else if(t == TypeScalarAdd){
@@ -933,6 +935,32 @@ const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, 
         foldIrrationalFactors(frame, literal_coeff, pool);
     }
 
+    // Absorb redundant sgn(u)^2 when u (or u^k) is also a factor: u * sgn(u)^2 = u.
+    if(fold.has_sgn_sq || collected_bases){
+        const size_t n_cur = frame.size();
+        bool removed_any = false;
+        for(size_t i = 0; i < n_cur; ++i){
+            const Metadata* f = frame[i];
+            if(!f || f->type != TypeScalarPower) continue;
+            const BinaryNode& bp = BinaryNode::downcast(*f);
+            if(bp.lhs->type != TypeSgn || bp.rhs != &Integer::getStaticMemoisedPositive(2).metadata) continue;
+            const Metadata& sgn_base = getBase(UnaryNode::getChild(*bp.lhs));
+            for(size_t j = 0; j < n_cur; ++j){
+                if(j != i && frame[j] && &getBase(*frame[j]) == &sgn_base){
+                    frame[i] = nullptr;
+                    removed_any = true;
+                    break;
+                }
+            }
+        }
+        if(removed_any){
+            size_t write = 0;
+            for(size_t i = 0; i < n_cur; ++i)
+                if(frame[i] != nullptr) frame[write++] = frame[i];
+            frame.shrinkTo(write);
+        }
+    }
+
     // Hoist multiplied fractions before distributing over ADD (also check if collectLikeBases created one).
     if(fold.has_frac || collected_bases){
         if(const Metadata* frac = simplifyMultipliedFractions(frame, literal_coeff, stack, pool))
@@ -1425,6 +1453,20 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
                     scalarPow(base, *rest, stack, pool),
                     stack, pool);
             }
+        }
+    }
+
+    // Powers of sgn(u): odd integer powers ⇒ sgn(u), even integer powers ⇒ sgn(u)^2.
+    if(base.type == TypeSgn){
+        if(exp.type == TypeIntNativePos || exp.type == TypeIntNativeNeg){
+            const uint64_t mag = NativeIntegerNode::downcast(exp).payload;
+            if((mag & 1ULL) != 0) return base;
+            return Binary::memoiseBinary<TypeScalarPower>(base, Integer::getStaticMemoisedPositive(2), pool);
+        }
+        if(exp.type == TypeIntBig){
+            const __mpz_struct& z = BigIntegerNode::downcast(exp).payload;
+            if(mpz_odd_p(&z)) return base;
+            return Binary::memoiseBinary<TypeScalarPower>(base, Integer::getStaticMemoisedPositive(2), pool);
         }
     }
 
