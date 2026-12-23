@@ -5,6 +5,7 @@
 #include "ki_cas_node_matrix.h"
 #include "ki_cas_node_nary.h"
 #include "ki_cas_node_pool.h"
+#include "ki_cas_node_rationals.h"
 #include "ki_cas_node_unary.h"
 #include "ki_cas_scalar_algebra.h"
 
@@ -57,7 +58,7 @@ void flattenInto(std::span<const Metadata* const> args, NodeStack& stack, NodeSt
 
 /// Elementwise sum of 2+ `MatrixNode` literals.
 const Metadata& foldAddedMatrixLiterals(
-    const std::vector<const MatrixNode*>& mats, NodeStack& stack, NodePool& pool) {
+    std::span<const MatrixNode* const> mats, NodeStack& stack, NodePool& pool) {
     ASSERT(mats.size() >= 2);
     const uint32_t rows = mats[0]->rows;
     const uint32_t cols = mats[0]->cols;
@@ -86,6 +87,7 @@ const Metadata& mulMatrixLiterals(
     const uint32_t rows = a.rows;
     const uint32_t cols = b.cols;
     const uint32_t inner = a.cols;
+    const Metadata& zero = Integer::getStaticMemoisedPositive(0);
 
     auto out_frame = stack.frame();
     for(uint32_t r = 0; r < rows; ++r){
@@ -93,9 +95,13 @@ const Metadata& mulMatrixLiterals(
             const Metadata* entry;
             {
                 auto sum_frame = stack.frame();
-                for(uint32_t k = 0; k < inner; ++k)
-                    sum_frame.push(scalarMul(a.at(r, k), b.at(k, c), stack, pool));
-                entry = &scalarAdd(sum_frame, stack, pool);
+                for(uint32_t k = 0; k < inner; ++k){
+                    const Metadata& lhs = a.at(r, k);
+                    const Metadata& rhs = b.at(k, c);
+                    if(&lhs == &zero || &rhs == &zero) continue;
+                    sum_frame.push(scalarMul(lhs, rhs, stack, pool));
+                }
+                entry = (sum_frame.size() == 0) ? &zero : &scalarAdd(sum_frame, stack, pool);
             }
             out_frame.push(*entry);
         }
@@ -129,18 +135,26 @@ const Metadata& symbolicDet(
         return scalarSub(p, q, stack, pool);
     }
 
-    // Cofactor expansion along row 0 (skipping zero entries).
-    std::vector<const Metadata*> minor_mat(static_cast<size_t>(n - 1) * (n - 1));
+    // Cofactor expansion along row 0 (skipping zero entries; stack-buffered for n <= 8).
+    const size_t minor_size = static_cast<size_t>(n - 1) * (n - 1);
+    std::array<const Metadata*, 64> small_minor;
+    std::vector<const Metadata*> big_minor;
+    const Metadata** minor_ptr = small_minor.data();
+    if(minor_size > small_minor.size()) [[unlikely]] {
+        big_minor.resize(minor_size);
+        minor_ptr = big_minor.data();
+    }
+    const std::span<const Metadata* const> minor_span(minor_ptr, minor_size);
     auto sum_frame = stack.frame();
     for(uint32_t c = 0; c < n; ++c){
         if(m[c] == &zero) continue;
         size_t dst = 0;
         for(uint32_t r = 1; r < n; ++r){
             for(uint32_t j = 0; j < n; ++j){
-                if(j != c) minor_mat[dst++] = m[static_cast<size_t>(r) * n + j];
+                if(j != c) minor_ptr[dst++] = m[static_cast<size_t>(r) * n + j];
             }
         }
-        const Metadata& sub_det = symbolicDet(n - 1, minor_mat, stack, pool);
+        const Metadata& sub_det = symbolicDet(n - 1, minor_span, stack, pool);
         const Metadata& term = scalarMul(*m[c], sub_det, stack, pool);
         sum_frame.push((c & 1U) ? scalarNeg(term, stack, pool) : term);
     }
@@ -287,8 +301,8 @@ const Metadata& matrixAdd(std::span<const Metadata* const> args, NodeStack& stac
     if(num_lits == 1){
         folded_lit = &lits_ptr[0]->metadata;
     }else if(num_lits >= 2){
-        std::vector<const MatrixNode*> lits_vec(lits_ptr, lits_ptr + num_lits);
-        const Metadata& lit = foldAddedMatrixLiterals(lits_vec, stack, pool);
+        const Metadata& lit = foldAddedMatrixLiterals(
+            std::span<const MatrixNode* const>(lits_ptr, num_lits), stack, pool);
         if(&lit != &MATRIXZERO) folded_lit = &lit;
     }
 
@@ -516,18 +530,30 @@ const Metadata& matrixPow(const Metadata& base, const Metadata& exp, NodeStack& 
         }
     }
 
-    // (AB)^n = ABAB... and (AB)^(-n) = (ABAB...)^(-1) for small integer n >= 2.
-    if(base.type == TypeMatrixMul && (exp.type == TypeIntNativePos || exp.type == TypeIntNativeNeg)){
-        const uint64_t n = NativeIntegerNode::downcast(exp).payload;
-        if(n >= 2 && n <= 1000ULL){
-            const NaryNode& mul = NaryNode::downcast(base);
-            const Metadata* expanded;
-            {
+    // (A * B * C)^(-1) = C^(-1) * B^(-1) * A^(-1), and (AB)^±n for small integer n >= 2.
+    if(base.type == TypeMatrixMul){
+        const NaryNode& mul = NaryNode::downcast(base);
+        if(exp.type == TypeIntNativeNeg){
+            const uint64_t n = NativeIntegerNode::downcast(exp).payload;
+            if(n == 1){
+                auto pf = stack.frame();
+                for(size_t i = mul.nargs; i-- > 0;)
+                    pf.push(matrixInv(*mul.args[i], stack, pool));
+                return matrixMul(pf, stack, pool);
+            }
+            if(n >= 2 && n <= 1000ULL){
+                const Metadata& inv_once = matrixInv(base, stack, pool);
+                auto ef = stack.frame();
+                for(uint64_t r = 0; r < n; ++r) ef.push(inv_once);
+                return matrixMul(ef, stack, pool);
+            }
+        }else if(exp.type == TypeIntNativePos){
+            const uint64_t n = NativeIntegerNode::downcast(exp).payload;
+            if(n >= 2 && n <= 1000ULL){
                 auto ef = stack.frame();
                 for(uint64_t r = 0; r < n; ++r) ef.push(mul.kids());
-                expanded = &matrixMul(ef, stack, pool);
+                return matrixMul(ef, stack, pool);
             }
-            return (exp.type == TypeIntNativePos) ? *expanded : matrixInv(*expanded, stack, pool);
         }
     }
 
