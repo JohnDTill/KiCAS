@@ -1263,8 +1263,8 @@ const Metadata& scalarMul(std::span<const Metadata* const> args, NodeStack& stac
 }
 
 const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& stack, NodePool& pool) {
-    const Metadata& zero = Integer::getStaticMemoisedPositive(0);
-    const Metadata& one = Integer::getStaticMemoisedPositive(1);
+    constexpr const Metadata& zero = Integer::getStaticMemoisedPositive(0);
+    constexpr const Metadata& one = Integer::getStaticMemoisedPositive(1);
 
     if(&exp == &zero) return (base.type == TypeFloat) ? Float::memoiseFloat(static_cast<FloatingPoint>(1.0), pool) : one;
     if(&exp == &one) return base;
