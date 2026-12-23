@@ -8,6 +8,7 @@
 #include "ki_cas_node_binary.h"
 #include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
+#include "ki_cas_node_matrix.h"
 #include "ki_cas_node_nary.h"
 #include "ki_cas_node_rationals.h"
 #include "ki_cas_node_symbol.h"
@@ -42,6 +43,7 @@ struct TypesetContext {
 
 template<bool is_term=false>
 static void appendTypeset(std::string& out, const Metadata& node, TypesetContext ctx);
+static void appendPostfixBase(std::string& out, const Metadata& base, TypesetContext ctx);
 
 template<bool is_term>
 static void bigIntAppend(std::string& out, const Metadata& node) {
@@ -159,8 +161,7 @@ static void powerAppendTypesetRational(std::string& out, const BinaryNode& n, Ty
             }
         }
     }else{
-        ctx.prec = PrecPow;
-        appendTypeset(out, *n.lhs, ctx);
+        appendPostfixBase(out, *n.lhs, ctx);
         if constexpr (exp_is_positive) out += "⁜^⏴";
         else out += "⁜^⏴-";
         ctx.prec = PrecNone;
@@ -185,6 +186,7 @@ static bool needsPostfixBaseParens(const Metadata& base) noexcept {
         case TypeScalarMul:
         case TypeMatrixAdd:
         case TypeMatrixMul:
+        case TypeMatrixScalarMul:
         case TypeScalarPower:
         case TypeMatrixPower:
         case TypeScalarFrac:
@@ -262,6 +264,72 @@ static void modAppendTypeset(std::string& out, const Metadata& node, TypesetCont
     if(wrap) out += ')';
 }
 
+static void matrixAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    const MatrixNode& m = MatrixNode::downcast(node);
+    ctx.prec = PrecNone;
+    out += '[';
+    for(uint32_t r = 0; r < m.rows; ++r){
+        if(r > 0) out += "; ";
+        for(uint32_t c = 0; c < m.cols; ++c){
+            if(c > 0) out += ", ";
+            appendTypeset(out, m.at(r, c), ctx);
+        }
+    }
+    out += ']';
+}
+
+template<bool is_term>
+static void matrixScalarMulAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    ASSERT(!is_term || out[out.size()-2] == '+');
+    ASSERT(!is_term || out[out.size()-1] == ' ');
+
+    const BinaryNode& n = BinaryNode::downcast(node);
+    const bool wrap = ctx.prec > PrecMul;
+    ASSERT(!is_term || !wrap);
+    ctx.prec = PrecMul;
+    if(wrap) out += '(';
+
+    if(*n.lhs == Integer::getStaticMemoisedNegative(1)){
+        if constexpr (is_term) out[out.size()-2] = '-';
+        else out += '-';
+        appendTypeset(out, *n.rhs, ctx);
+    }else{
+        appendTypeset<is_term>(out, *n.lhs, ctx);
+        out += '*';
+        appendTypeset(out, *n.rhs, ctx);
+    }
+
+    if(wrap) out += ')';
+}
+
+static void matrixTransposeAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    const Metadata& child = UnaryNode::getChild(node);
+    if(child.type == TypeMatrixPower){
+        out += '(';
+        ctx.prec = PrecNone;
+        appendTypeset(out, child, ctx);
+        out += ')';
+    }else{
+        ctx.prec = PrecPow;
+        appendTypeset(out, child, ctx);
+    }
+    out += "ᵀ";
+}
+
+static void matrixPseudoInvAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    const Metadata& child = UnaryNode::getChild(node);
+    if(child.type == TypeMatrixPower){
+        out += '(';
+        ctx.prec = PrecNone;
+        appendTypeset(out, child, ctx);
+        out += ')';
+    }else{
+        ctx.prec = PrecPow;
+        appendTypeset(out, child, ctx);
+    }
+    out += "⁺";
+}
+
 static void powerAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
     ASSERT(ctx.prec <= PrecPow);  // No need to wrap since top precedence
 
@@ -272,8 +340,7 @@ static void powerAppendTypeset(std::string& out, const Metadata& node, TypesetCo
     }else if(n.rhs->type == TypeRatNativeNeg){
         powerAppendTypesetRational<false>(out, n, ctx);
     }else{
-        ctx.prec = PrecPow;
-        appendTypeset(out, *n.lhs, ctx);
+        appendPostfixBase(out, *n.lhs, ctx);
         out += "⁜^⏴";
         ctx.prec = PrecNone;
         appendTypeset(out, *n.rhs, ctx);
@@ -560,6 +627,17 @@ static void appendTypeset(std::string& out, const Metadata& node, TypesetContext
         case TypeLiteralFalse: out += "False"; break;
         case TypeLiteralTrue: out += "True"; break;
         case TypeLiteralPi: out += "π"; break;
+        case TypeLiteralMatrixZero: out += "𝟘"; break;
+        case TypeLiteralMatrixIdentity: out += "𝕀"; break;
+        case TypeMatrix: matrixAppendTypeset(out, node, ctx); break;
+        case TypeMatrixAdd: naryAppendTypeset<PrecAdd, " + ", true>(out, node, ctx); break;
+        case TypeMatrixMul: naryAppendTypeset<PrecMul, "*", false>(out, node, ctx); break;
+        case TypeMatrixPower: powerAppendTypeset(out, node, ctx); break;
+        case TypeMatrixScalarMul: matrixScalarMulAppendTypeset<is_term>(out, node, ctx); break;
+        case TypeMatrixTranspose: matrixTransposeAppendTypeset(out, node, ctx); break;
+        case TypeMatrixPsuedoInverse: matrixPseudoInvAppendTypeset(out, node, ctx); break;
+        case TypeMatrixDet: bracketAppendTypeset(out, "|", "|", node, ctx); break;
+        case TypeMatrixTrace: funcAppendTypeset(out, "tr", node, ctx); break;
         case TypeRatBig: bigratAppendTypeset<is_term>(out, node); break;
         case TypeScalarAdd: naryAppendTypeset<PrecAdd, " + ", true>(out, node, ctx); break;
         case TypeScalarMul: multiplicationAppendTypeset<is_term>(out, node, ctx); break;

@@ -29,6 +29,8 @@ set(SRC_FILES
     ${INC}/node/ki_cas_node_integers.h
     ${SRC}/node/ki_cas_node_integers_pool.cpp
     ${SRC}/node/ki_cas_node_integers_pool.h
+    ${INC}/node/ki_cas_node_matrix.h
+    ${SRC}/node/ki_cas_node_matrix_pool.h
     ${SRC}/node/ki_cas_node_nary.cpp
     ${INC}/node/ki_cas_node_nary.h
     ${SRC}/node/ki_cas_node_nary_pool.cpp
@@ -68,6 +70,8 @@ set(SRC_FILES
     ${INC}/symbolic/ki_cas_exponential.h
     ${SRC}/symbolic/ki_cas_integer_functions.cpp
     ${INC}/symbolic/ki_cas_integer_functions.h
+    ${SRC}/symbolic/ki_cas_matrix_algebra.cpp
+    ${INC}/symbolic/ki_cas_matrix_algebra.h
     ${SRC}/symbolic/ki_cas_polynomial_flint.cpp
     ${INC}/symbolic/ki_cas_polynomial_flint.h
     ${SRC}/symbolic/ki_cas_scalar_algebra.cpp
@@ -168,6 +172,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/unittest/test_trigonometry.cpp
         test/unittest/test_exponential.cpp
         test/unittest/test_integer_functions.cpp
+        test/unittest/test_matrix_algebra.cpp
     )
     target_compile_definitions(Tests PRIVATE TEST_BUILD)
     if(CONFIRM_32BIT)
@@ -196,6 +201,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/benchmark/unit_benchmark/benchmark_trigonometry.cpp
         test/benchmark/unit_benchmark/benchmark_exponential.cpp
         test/benchmark/unit_benchmark/benchmark_integer_functions.cpp
+        test/benchmark/unit_benchmark/benchmark_matrix_algebra.cpp
     )
     target_compile_definitions(Benchmarks PRIVATE TEST_BUILD)
     set_property(TARGET Benchmarks PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
