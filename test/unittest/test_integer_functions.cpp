@@ -61,11 +61,16 @@ TEST_CASE("Integer Functions - Factorial, Binomial, Ceil, Floor, Mod") {
         // Binomial coefficient
         REQUIRE(scalarBinomial(_5, _2, pool) == _10);
         REQUIRE(scalarBinomial(_3, _5, pool) == _0);
+        REQUIRE(scalarBinomial(_0, _2, pool) == _0);
+        REQUIRE(scalarBinomial(_5, _N1, pool) == _0);
         REQUIRE(scalarBinomial(Integer::memoiseIntPositive(80, pool), Integer::memoiseIntPositive(40, pool), pool) ==
                 intFromStr("107507208733336176461620", pool));
         REQUIRE(scalarBinomial(x, _0, pool) == _1);
         REQUIRE(scalarBinomial(x, x, pool) == _1);
         REQUIRE(scalarBinomial(x, _1, pool) == x);
+        // Huge factorial / binomial stay safely symbolic instead of OOMing
+        REQUIRE(scalarFactorial(Integer::memoiseIntPositive(100000, pool), pool).type == TypeFactorial);
+        REQUIRE(scalarBinomial(Integer::memoiseIntPositive(100000, pool), Integer::memoiseIntPositive(50000, pool), pool).type == TypeBinomial);
 
         // Ceil & Floor
         const Metadata& two_to_64 = intFromStr("18446744073709551616", pool);
@@ -179,6 +184,7 @@ TEST_CASE("Sign & Abs - Symbolic Identities and Floating-Point Evaluation") {
         REQUIRE(floatVal(scalarFloor(f_pos, pool)) == Catch::Approx(2.0));
         REQUIRE(floatVal(scalarFloor(f_neg, pool)) == Catch::Approx(-3.0));
         REQUIRE(floatVal(scalarFactorial(f_pos, pool)) == Catch::Approx(std::tgamma(3.5)));
+        REQUIRE(floatVal(scalarBinomial(Float::memoiseFloat(5.0, pool), _2, pool)) == Catch::Approx(10.0));
         REQUIRE(floatVal(scalarMod(f_pos, _2, pool)) == Catch::Approx(0.5));
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());

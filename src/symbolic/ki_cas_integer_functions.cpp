@@ -118,7 +118,8 @@ const Metadata& scalarFactorial(const Metadata& arg, NodePool& pool) {
         const uint64_t n = NativeIntegerNode::downcast(arg).payload;
         if(n < kFactorials.size())
             return Integer::memoiseIntPositive(kFactorials[n], pool);
-        if(n <= std::numeric_limits<unsigned long>::max()){
+        constexpr uint64_t kMaxExactFactorial = 10000ULL;
+        if(n <= kMaxExactFactorial && n <= std::numeric_limits<unsigned long>::max()){
             mpz_t z;
             mpz_init(z);
             mpz_fac_ui(z, static_cast<unsigned long>(n));
@@ -133,35 +134,66 @@ const Metadata& scalarBinomial(const Metadata& n, const Metadata& k, NodePool& p
     const Metadata& zero = Integer::getStaticMemoisedPositive(0);
     const Metadata& one = Integer::getStaticMemoisedPositive(1);
 
+    if(isNumber(n.type) && isNumber(k.type) && (n.type == TypeFloat || k.type == TypeFloat)){
+        const FloatingPoint nv = RealValue::fromNode(n).toFloat();
+        const FloatingPoint kv = RealValue::fromNode(k).toFloat();
+        return Float::memoiseFloat(
+            std::exp(std::lgamma(nv + static_cast<FloatingPoint>(1.0))
+                   - std::lgamma(kv + static_cast<FloatingPoint>(1.0))
+                   - std::lgamma(nv - kv + static_cast<FloatingPoint>(1.0))),
+            pool);
+    }
+
     if(&k == &zero || &n == &k) return one;
     if(&k == &one) return n;
+
+    // Non-negative integer n with k < 0 or (n == 0 && k > 0) ⇒ 0.
+    const bool n_nonneg_int =
+        n.type == TypeZero || n.type == TypeIntNativePos ||
+        (n.type == TypeIntBig && mpz_sgn(&BigIntegerNode::downcast(n).payload) > 0);
+    if(n_nonneg_int){
+        if(k.type == TypeIntNativeNeg ||
+           (k.type == TypeIntBig && mpz_sgn(&BigIntegerNode::downcast(k).payload) < 0))
+            return zero;
+        if(n.type == TypeZero &&
+           (k.type == TypeIntNativePos ||
+            (k.type == TypeIntBig && mpz_sgn(&BigIntegerNode::downcast(k).payload) > 0)))
+            return zero;
+    }
+
+    constexpr uint64_t kMaxExactBinomialK = 10000ULL;
 
     if(n.type == TypeIntNativePos && k.type == TypeIntNativePos){
         const uint64_t nv = NativeIntegerNode::downcast(n).payload;
         const uint64_t kv = NativeIntegerNode::downcast(k).payload;
         if(kv > nv) return zero;
-        if(const uint64_t exact = tryNativeBinomial(nv, kv); exact != 0)
-            return Integer::memoiseIntPositive(exact, pool);
-
         const uint64_t k_min = std::min(kv, nv - kv);
-        if(nv <= std::numeric_limits<unsigned long>::max()){
-            mpz_t z;
-            mpz_init(z);
-            mpz_bin_uiui(z, static_cast<unsigned long>(nv), static_cast<unsigned long>(k_min));
-            return Integer::memoiseIntWithOwnership(*z, pool);
+        // C(68, 30) > 2^64: skip native trial loop when guaranteed to overflow uint64_t.
+        if(!(nv >= 68ULL && k_min >= 30ULL)){
+            if(const uint64_t exact = tryNativeBinomial(nv, k_min); exact != 0)
+                return Integer::memoiseIntPositive(exact, pool);
         }
-        if(k_min <= std::numeric_limits<unsigned long>::max()){
-            mpz_t zn, res;
-            mpz_init_set_u64(zn, nv);
-            mpz_init(res);
-            mpz_bin_ui(res, zn, static_cast<unsigned long>(k_min));
-            mpz_clear(zn);
-            return Integer::memoiseIntWithOwnership(*res, pool);
+
+        if(k_min <= kMaxExactBinomialK){
+            if(nv <= std::numeric_limits<unsigned long>::max()){
+                mpz_t z;
+                mpz_init(z);
+                mpz_bin_uiui(z, static_cast<unsigned long>(nv), static_cast<unsigned long>(k_min));
+                return Integer::memoiseIntWithOwnership(*z, pool);
+            }
+            if(k_min <= std::numeric_limits<unsigned long>::max()){
+                mpz_t zn, res;
+                mpz_init_set_u64(zn, nv);
+                mpz_init(res);
+                mpz_bin_ui(res, zn, static_cast<unsigned long>(k_min));
+                mpz_clear(zn);
+                return Integer::memoiseIntWithOwnership(*res, pool);
+            }
         }
     }else if(n.type == TypeIntBig && k.type == TypeIntNativePos){
         const __mpz_struct& zn = BigIntegerNode::downcast(n).payload;
         const uint64_t kv = NativeIntegerNode::downcast(k).payload;
-        if(mpz_sgn(&zn) > 0 && kv <= std::numeric_limits<unsigned long>::max()){
+        if(mpz_sgn(&zn) > 0 && kv <= kMaxExactBinomialK && kv <= std::numeric_limits<unsigned long>::max()){
             mpz_t res;
             mpz_init(res);
             mpz_bin_ui(res, &zn, static_cast<unsigned long>(kv));
@@ -269,7 +301,35 @@ const Metadata& scalarMod(const Metadata& lhs, const Metadata& rhs, NodePool& po
     if((lhs.type == TypeIntNativePos || lhs.type == TypeIntNativeNeg) && rhs.type == TypeIntBig)
         return lhs;
 
-    // General exact numeric path (BigInt, NativeRat, BigRat): lhs - rhs * trunc(lhs / rhs).
+    // BigInt mod NativeInt / BigInt: direct mpz truncated division (avoids mpq allocations).
+    if(lhs.type == TypeIntBig){
+        const __mpz_struct& lz = BigIntegerNode::downcast(lhs).payload;
+        if(rhs.type == TypeIntNativePos || rhs.type == TypeIntNativeNeg){
+            const uint64_t rv = NativeIntegerNode::downcast(rhs).payload;
+            if(rv == 1) return zero;
+            if(rv <= std::numeric_limits<unsigned long>::max()){
+                const unsigned long rem = mpz_tdiv_ui(&lz, static_cast<unsigned long>(rv));
+                if(rem == 0) return zero;
+                return (mpz_sgn(&lz) >= 0)
+                    ? Integer::memoiseIntPositive(static_cast<uint64_t>(rem), pool).metadata
+                    : Integer::memoiseIntNegative(static_cast<uint64_t>(rem), pool).metadata;
+            }
+            mpz_t rz, rem;
+            mpz_init_set_u64(rz, rv);
+            mpz_init(rem);
+            mpz_tdiv_r(rem, &lz, rz);
+            mpz_clear(rz);
+            return Integer::memoiseIntWithOwnership(*rem, pool);
+        }
+        if(rhs.type == TypeIntBig){
+            mpz_t rem;
+            mpz_init(rem);
+            mpz_tdiv_r(rem, &lz, &BigIntegerNode::downcast(rhs).payload);
+            return Integer::memoiseIntWithOwnership(*rem, pool);
+        }
+    }
+
+    // General exact numeric path (NativeRat, BigRat): lhs - rhs * trunc(lhs / rhs).
     if(isExactNumber(lhs.type) && isExactNumber(rhs.type)){
         mpq_t qa, qb, ratio, prod, rem;
         initMpqFromExactNumber(qa, lhs);
