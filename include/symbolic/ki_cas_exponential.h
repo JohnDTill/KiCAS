@@ -1,0 +1,36 @@
+#ifndef KI_CAS_EXPONENTIAL_H
+#define KI_CAS_EXPONENTIAL_H
+
+#include "ki_cas_node_stack.h"
+#include "ki_cas_node_template.h"
+
+namespace KiCAS2 {
+
+namespace Node {
+
+/// Exponential and logarithm functions (`TypeLn` primitive + `E^x` / `log_b(x)` wrappers).
+const Metadata& scalarExp(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarLn(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarLog(const Metadata& arg, const Metadata& base, NodeStack& stack, NodePool& pool);
+
+/// Hyperbolic functions (pure wrappers over `scalarExp`, `scalarLn`, and scalar algebra).
+const Metadata& scalarCosh(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarSinh(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarTanh(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarCoth(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarSech(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarCsch(const Metadata& arg, NodeStack& stack, NodePool& pool);
+
+/// Inverse hyperbolic functions.
+const Metadata& scalarArccosh(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarArcsinh(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarArctanh(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarArccoth(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarArcsech(const Metadata& arg, NodeStack& stack, NodePool& pool);
+const Metadata& scalarArccsch(const Metadata& arg, NodeStack& stack, NodePool& pool);
+
+}  // namespace Node
+
+}  // namespace KiCAS2
+
+#endif  // #ifndef KI_CAS_EXPONENTIAL_H

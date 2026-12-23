@@ -519,6 +519,7 @@ KICAS_NOINLINE void RealValue::addU64ToBig(uint64_t mag, bool negative) {
         mpzInitSetSignedU64(tmp, mag, negative);
         mpz_add(&s.z, &s.z, tmp);
         mpz_clear(tmp);
+        normalizeBigIntZero();
         return;
     }
     promoteToBigRat();
@@ -527,6 +528,7 @@ KICAS_NOINLINE void RealValue::addU64ToBig(uint64_t mag, bool negative) {
     mpz_init_set_ui(mpq_denref(tmp), 1);
     mpq_add(&s.q, &s.q, tmp);
     mpq_clear(tmp);
+    normalizeBigRatZero();
 }
 
 KICAS_NOINLINE void RealValue::addRatU64ToBig(uint64_t num, uint64_t den, bool negative) {
@@ -551,7 +553,10 @@ KICAS_NOINLINE void RealValue::addRatU64ToBig(uint64_t num, uint64_t den, bool n
             mpz_clear(tmp_n);
         }
         tag = Tag::BigRat;
-        if(num != 1ULL) mpq_canonicalize(&s.q);
+        if(num != 1ULL){
+            mpq_canonicalize(&s.q);
+            normalizeBigRatZero();
+        }
         return;
     }
     promoteToBigRat();
@@ -560,6 +565,7 @@ KICAS_NOINLINE void RealValue::addRatU64ToBig(uint64_t num, uint64_t den, bool n
     mpq_canonicalize(tmp);
     mpq_add(&s.q, &s.q, tmp);
     mpq_clear(tmp);
+    normalizeBigRatZero();
 }
 
 KICAS_NOINLINE void RealValue::subBigIntFromRat(const __mpz_struct& rhs) {
@@ -569,6 +575,7 @@ KICAS_NOINLINE void RealValue::subBigIntFromRat(const __mpz_struct& rhs) {
     mpz_init_set_ui(mpq_denref(tmp), 1);
     mpq_sub(&s.q, &s.q, tmp);
     mpq_clear(tmp);
+    normalizeBigRatZero();
 }
 
 KICAS_NOINLINE void RealValue::mulU64ToBig(uint64_t mag, bool negative) {
@@ -900,6 +907,7 @@ void RealValue::addBigInt(const __mpz_struct& rhs) {
        tag == Tag::Int64Pos || tag == Tag::Int64Neg || tag == Tag::BigInt){
         promoteToBigInt();
         mpz_add(&s.z, &s.z, &rhs);
+        normalizeBigIntZero();
         return;
     }
     promoteToBigRat();
@@ -908,6 +916,7 @@ void RealValue::addBigInt(const __mpz_struct& rhs) {
     mpz_init_set_ui(mpq_denref(tmp), 1);
     mpq_add(&s.q, &s.q, tmp);
     mpq_clear(tmp);
+    normalizeBigRatZero();
 }
 
 void RealValue::addBigRat(const __mpq_struct& rhs) {
@@ -917,6 +926,7 @@ void RealValue::addBigRat(const __mpq_struct& rhs) {
     }
     promoteToBigRat();
     mpq_add(&s.q, &s.q, &rhs);
+    normalizeBigRatZero();
 }
 
 // ---------------------------------------------------------------------------
@@ -1134,6 +1144,7 @@ void RealValue::add(const RealValue& rhs) {
         case tagPair(Tag::BigInt,   Tag::BigInt):
             promoteToBigInt();
             mpz_add(&s.z, &s.z, &rhs.s.z);
+            normalizeBigIntZero();
             return;
         case tagPair(Tag::Rat32Pos, Tag::BigInt):
         case tagPair(Tag::Rat32Neg, Tag::BigInt):
@@ -1155,6 +1166,7 @@ void RealValue::add(const RealValue& rhs) {
         case tagPair(Tag::BigRat,   Tag::BigRat):
             promoteToBigRat();
             mpq_add(&s.q, &s.q, &rhs.s.q);
+            normalizeBigRatZero();
             return;
         default:
             ASSERT(false);
@@ -1180,6 +1192,7 @@ void RealValue::sub(const RealValue& rhs) {
                tag == Tag::Int64Pos || tag == Tag::Int64Neg || tag == Tag::BigInt){
                 promoteToBigInt();
                 mpz_sub(&s.z, &s.z, &rhs.s.z);
+                normalizeBigIntZero();
             }else{
                 subBigIntFromRat(rhs.s.z);
             }
@@ -1190,6 +1203,7 @@ void RealValue::sub(const RealValue& rhs) {
             }else{
                 promoteToBigRat();
                 mpq_sub(&s.q, &s.q, &rhs.s.q);
+                normalizeBigRatZero();
             }
             return;
         case Tag::Float:
@@ -1641,6 +1655,14 @@ void RealValue::mul(const RealValue& rhs) {
 
 void RealValue::div(const RealValue& rhs) {
     if(tag == Tag::Float || rhs.tag == Tag::Float){
+        if(tag == Tag::Zero){
+            // Exact 0 / nonzero_non_NaN = exact 0; 0 / 0.0 or 0 / NaN = NaN.
+            if(rhs.s.fp == static_cast<FloatingPoint>(0.0) || std::isnan(rhs.s.fp)){
+                s.fp = std::numeric_limits<FloatingPoint>::quiet_NaN();
+                tag = Tag::Float;
+            }
+            return;
+        }
         s.fp = toFloatAndDestroy() / rhs.toFloat();
         tag = Tag::Float;
         return;
@@ -2077,6 +2099,7 @@ void RealValue::addNodeSlow(const Node::Metadata& node) {
         case nodePair(Tag::BigInt,   TypeIntBig):
             promoteToBigInt();
             mpz_add(&s.z, &s.z, &BigIntegerNode::downcast(node).payload);
+            normalizeBigIntZero();
             return;
         case nodePair(Tag::Rat32Pos, TypeIntBig):
         case nodePair(Tag::Rat32Neg, TypeIntBig):
@@ -2098,6 +2121,7 @@ void RealValue::addNodeSlow(const Node::Metadata& node) {
         case nodePair(Tag::BigRat,   TypeRatBig):
             promoteToBigRat();
             mpq_add(&s.q, &s.q, &BigRationalNode::downcast(node).payload);
+            normalizeBigRatZero();
             return;
         default:
             ASSERT(false);

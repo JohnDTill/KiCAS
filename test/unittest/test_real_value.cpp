@@ -318,6 +318,32 @@ TEST_CASE("RealValue - Widening Ladder and Arithmetic") {
         nf.mulNode(Rational::getStaticMemoisedPositive(1, 2));
         REQUIRE(nf.getTag() == RealValue::Tag::Float);
         REQUIRE(FloatNode::downcast(nf.memoise(pool)).payload == static_cast<FloatingPoint>(1.625));
+
+        // BigInt / BigRat cancellation to zero demotes immediately to Tag::Zero
+        RealValue big_pos(INT64_MAX);
+        big_pos *= RealValue(INT64_MAX);
+        RealValue big_neg(INT64_MAX);
+        big_neg *= RealValue(INT64_MAX);
+        big_neg.negate();
+        big_pos += big_neg;
+        REQUIRE(big_pos.getTag() == RealValue::Tag::Zero);
+        big_pos.mulNode(Float::memoiseFloat(static_cast<FloatingPoint>(2.0), pool));
+        REQUIRE(big_pos.getTag() == RealValue::Tag::Zero);
+
+        // Zero / Float(nonzero) stays exact Zero; Zero / 0.0 and Zero / NaN -> Float(NaN)
+        RealValue zd(0);
+        zd /= RealValue(static_cast<FloatingPoint>(2.0));
+        REQUIRE(zd.getTag() == RealValue::Tag::Zero);
+
+        RealValue zd0(0);
+        zd0 /= RealValue(static_cast<FloatingPoint>(0.0));
+        REQUIRE(zd0.getTag() == RealValue::Tag::Float);
+        REQUIRE(std::isnan(FloatNode::downcast(zd0.memoise(pool)).payload));
+
+        RealValue zdn(0);
+        zdn /= RealValue(std::numeric_limits<FloatingPoint>::quiet_NaN());
+        REQUIRE(zdn.getTag() == RealValue::Tag::Float);
+        REQUIRE(std::isnan(FloatNode::downcast(zdn.memoise(pool)).payload));
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }

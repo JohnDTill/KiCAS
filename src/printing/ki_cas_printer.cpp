@@ -493,6 +493,7 @@ static void appendTypeset(std::string& out, const Metadata& node, TypesetContext
         case TypeCos: funcAppendTypeset(out, "cos", node, ctx); break;
         case TypeArccos: funcAppendTypeset(out, "arccos", node, ctx); break;
         case TypeArctan: funcAppendTypeset(out, "arctan", node, ctx); break;
+        case TypeLn: funcAppendTypeset(out, "ln", node, ctx); break;
         case TypeSymbol: out += SymbolNode::downcast(node).str; break;
         case TypeRatNativeNeg: natratAppendTypeset<is_term, true>(out, node); break;
         case TypeRatNativePos: natratAppendTypeset<false, false>(out, node); break;

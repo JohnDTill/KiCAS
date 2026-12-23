@@ -76,17 +76,30 @@ inline bool isNegativeExactNumber(const Metadata& n) noexcept {
     }
 }
 
-/// Canonical leading numeric scale of a denominator expression.
-const Metadata& canonicalScaling(const Metadata& den, NodePool& pool) {
+/// Compare two non-numeric terms by their variable factor indices without allocating in NodePool.
+/// Deterministic regardless of unordered `TypeScalarMul` child order.
+uint32_t termMinVarIndex(const Metadata& term) noexcept {
+    if(term.type != TypeScalarMul) return term.index;
+    const NaryNode& m = NaryNode::downcast(term);
+    const size_t start = isNumber(m.args[0]->type) ? 1 : 0;
+    if(m.nargs - start == 1) return m.args[start]->index;
+    uint32_t min_idx = std::numeric_limits<uint32_t>::max();
+    for(size_t i = start; i < m.nargs; ++i)
+        min_idx = std::min(min_idx, m.args[i]->index);
+    return min_idx;
+}
+
+/// Canonical leading numeric scale of a denominator expression (zero NodePool allocations).
+const Metadata& canonicalScaling(const Metadata& den) noexcept {
     if(den.type == TypeScalarMul) return getCoeff(den);
     if(den.type == TypeScalarAdd){
         const NaryNode& add = NaryNode::downcast(den);
         uint32_t min_idx = std::numeric_limits<uint32_t>::max();
         const Metadata* chosen = nullptr;
         for(const Metadata* term : add.kids()){
-            if(isExactNumber(term->type)) continue;
-            const uint32_t idx = getFactorVariable(*term, pool).index;
-            if(idx < min_idx){
+            if(isNumber(term->type)) continue;
+            const uint32_t idx = termMinVarIndex(*term);
+            if(idx < min_idx || (idx == min_idx && chosen && term->index < chosen->index)){
                 min_idx = idx;
                 chosen = term;
             }
@@ -161,9 +174,10 @@ const Metadata& exactNumericPowRat(
                 }
             }
         }else{
-            std::vector<PrimePower> factors;
-            factorU64(exp_den, factors);
-            for(const auto& [prime, count] : factors){
+            PrimePower factors[kMaxU64PrimeFactors];
+            const size_t nfac = factorU64(exp_den, factors);
+            for(size_t fi = 0; fi < nfac; ++fi){
+                const auto [prime, count] = factors[fi];
                 for(uint32_t c = 0; c < count; ++c){
                     uint64_t rn = 0, rd = 0;
                     if(tryExactRootU64(b_num, prime, rn) && tryExactRootU64(b_den, prime, rd)){
@@ -214,12 +228,13 @@ const Metadata& exactNumericPowRat(
     }
     if(exp_neg) mpq_inv(q, q);
 
-    std::vector<PrimePower> factors;
-    factorU64(exp_den, factors);
+    PrimePower factors[kMaxU64PrimeFactors];
+    const size_t nfac = factorU64(exp_den, factors);
     mpz_t rn, rd;
     mpz_init(rn);
     mpz_init(rd);
-    for(const auto& [prime, count] : factors){
+    for(size_t fi = 0; fi < nfac; ++fi){
+        const auto [prime, count] = factors[fi];
         if(prime > std::numeric_limits<unsigned long>::max()) break;
         const unsigned long p = static_cast<unsigned long>(prime);
         for(uint32_t c = 0; c < count; ++c){
@@ -281,7 +296,7 @@ void flattenCommutativeInto(
 
 struct MulFoldInfo {
     RealValue coeff{1};
-    bool has_power = false;
+    bool has_numeric_root = false;
     bool has_frac = false;
     bool has_add = false;
     bool has_cos = false;
@@ -299,10 +314,15 @@ MulFoldInfo foldMulNumbers(NodeStack::Frame& frame) {
         if(isNumber(t)){
             info.coeff.mulNode(*node);
         }else{
-            if(t == TypeScalarPower) info.has_power = true;
-            else if(t == TypeScalarFrac) info.has_frac = true;
-            else if(t == TypeScalarAdd) info.has_add = true;
-            else if(t == TypeCos) info.has_cos = true;
+            if(t == TypeScalarPower){
+                if(isNumericRoot(*node)) info.has_numeric_root = true;
+            }else if(t == TypeScalarFrac){
+                info.has_frac = true;
+            }else if(t == TypeScalarAdd){
+                info.has_add = true;
+            }else if(t == TypeCos){
+                info.has_cos = true;
+            }
             s[write++] = node;
         }
     }
@@ -393,11 +413,12 @@ void foldIrrationalFactors(NodeStack::Frame& frame, RealValue& literal_coeff, No
 }
 
 /// Collect factors sharing a common base in O(n) without sorting.
-void collectLikeBases(
+/// Returns true iff at least one base appeared multiple times and was combined.
+bool collectLikeBases(
     NodeStack::Frame& frame, RealValue& literal_coeff, NodeStack& stack, NodePool& pool) {
     auto s = frame.span();
     const size_t n = s.size();
-    if(n < 2) return;
+    if(n < 2) return false;
 
     std::array<uint32_t, kSmallLinkCap> small_links;
     std::vector<uint32_t> big_links;
@@ -425,7 +446,7 @@ void collectLikeBases(
         scratch[idx].link = static_cast<uint32_t>(i + 1);
         if(prev != 0) has_dup = true;
     }
-    if(!has_dup) return;
+    if(!has_dup) return false;
 
     // Pass 2: combine exponents for each duplicated base.
     for(size_t i = n; i-- > 0;){
@@ -450,7 +471,7 @@ void collectLikeBases(
             frame[i] = nullptr;
             if(literal_coeff.isZero() && !literal_coeff.isFloat()){
                 frame.shrinkTo(0);
-                return;
+                return true;
             }
         }else{
             frame[i] = &powered;
@@ -462,6 +483,7 @@ void collectLikeBases(
         if(frame[i] != nullptr) frame[write++] = frame[i];
     }
     frame.shrinkTo(write);
+    return true;
 }
 
 /// Collect terms sharing a common variable factor in O(n) without sorting.
@@ -661,10 +683,10 @@ bool monomialMayDivideSum(const Metadata& mono, const Metadata& sum) NOEXCEPT_IN
     const NaryNode& add = NaryNode::downcast(sum);
 
     auto termHasBase = [](const Metadata& term, const Metadata& base) noexcept -> bool {
-        if(isExactNumber(term.type)) return false;
+        if(isNumber(term.type)) return false;
         if(term.type == TypeScalarMul){
             for(const Metadata* f : NaryNode::downcast(term).kids()){
-                if(!isExactNumber(f->type) && &getBase(*f) == &base) return true;
+                if(!isNumber(f->type) && &getBase(*f) == &base) return true;
             }
             return false;
         }
@@ -678,10 +700,10 @@ bool monomialMayDivideSum(const Metadata& mono, const Metadata& sum) NOEXCEPT_IN
         return true;
     };
 
-    if(isExactNumber(mono.type)) return false;
+    if(isNumber(mono.type)) return false;
     if(mono.type == TypeScalarMul){
         for(const Metadata* f : NaryNode::downcast(mono).kids()){
-            if(!isExactNumber(f->type) && baseDividesAllTerms(getBase(*f))) return true;
+            if(!isNumber(f->type) && baseDividesAllTerms(getBase(*f))) return true;
         }
         return false;
     }
@@ -689,15 +711,15 @@ bool monomialMayDivideSum(const Metadata& mono, const Metadata& sum) NOEXCEPT_IN
 }
 
 /// Return true if `sum` is an affine (total degree 1) polynomial in its leaf variables
-/// (every term is either an exact number, a single non-power variable, or `exact_num * var`).
+/// (every term is either a number, a single non-power variable, or `num * var`).
 bool isAffineSum(const Metadata& sum) NOEXCEPT_IN_RELEASE {
     ASSERT(sum.type == TypeScalarAdd);
     for(const Metadata* term : NaryNode::downcast(sum).kids()){
-        if(isExactNumber(term->type)) continue;
+        if(isNumber(term->type)) continue;
         if(term->type == TypeScalarPower) return false;
         if(term->type == TypeScalarMul){
             const NaryNode& m = NaryNode::downcast(*term);
-            if(m.nargs != 2 || !isExactNumber(m.args[0]->type) || m.args[1]->type == TypeScalarPower)
+            if(m.nargs != 2 || !isNumber(m.args[0]->type) || m.args[1]->type == TypeScalarPower)
                 return false;
         }
     }
@@ -709,19 +731,19 @@ bool sumsShareAnyBase(const Metadata& a, const Metadata& b, NodePool& pool) {
     auto& scratch = pool.scratchSpace();
 
     auto markTerm = [&](const Metadata& term, bool val) {
-        if(isExactNumber(term.type)) return;
+        if(isNumber(term.type)) return;
         if(term.type == TypeScalarMul){
             for(const Metadata* f : NaryNode::downcast(term).kids())
-                if(!isExactNumber(f->type)) scratch[getBase(*f).index].is_visited = val;
+                if(!isNumber(f->type)) scratch[getBase(*f).index].is_visited = val;
         }else{
             scratch[getBase(term).index].is_visited = val;
         }
     };
     auto checkTerm = [&](const Metadata& term) -> bool {
-        if(isExactNumber(term.type)) return false;
+        if(isNumber(term.type)) return false;
         if(term.type == TypeScalarMul){
             for(const Metadata* f : NaryNode::downcast(term).kids())
-                if(!isExactNumber(f->type) && scratch[getBase(*f).index].is_visited) return true;
+                if(!isNumber(f->type) && scratch[getBase(*f).index].is_visited) return true;
             return false;
         }
         return scratch[getBase(term).index].is_visited;
@@ -764,7 +786,7 @@ const Metadata& makeFraction(
     const Metadata* den = &den_in;
 
     // Normalize denominator's leading numeric coefficient to +1.
-    const Metadata& scale = canonicalScaling(*den, pool);
+    const Metadata& scale = canonicalScaling(*den);
     if(&scale != &one){
         RealValue inv = RealValue::fromNode(scale);
         inv.invert();
@@ -865,7 +887,7 @@ const Metadata& makeFraction(
         if(num->type == TypeScalarAdd && den->type == TypeScalarAdd &&
            isAffineSum(*num) && isAffineSum(*den)){
             if(NaryNode::downcast(*num).nargs == NaryNode::downcast(*den).nargs){
-                const Metadata& num_scale = canonicalScaling(*num, pool);
+                const Metadata& num_scale = canonicalScaling(*num);
                 if(&num_scale != &one){
                     RealValue inv = RealValue::fromNode(num_scale);
                     inv.invert();
@@ -898,28 +920,27 @@ const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, 
     RealValue& literal_coeff = fold.coeff;
     if(literal_coeff.isZero()) return literal_coeff.memoise(pool);
 
-    if(fold.has_power){
+    if(fold.has_numeric_root){
         foldIrrationalFactors(frame, literal_coeff, pool);
         if(literal_coeff.isZero()) return literal_coeff.memoise(pool);
     }
 
-    const size_t before_collect = frame.size();
-    collectLikeBases(frame, literal_coeff, stack, pool);
+    const bool collected_bases = collectLikeBases(frame, literal_coeff, stack, pool);
     if(literal_coeff.isZero()) return literal_coeff.memoise(pool);
 
     // Re-fold numeric roots only if collectLikeBases modified the frame (e.g. created a new root).
-    if(frame.size() != before_collect || fold.has_power){
+    if(collected_bases){
         foldIrrationalFactors(frame, literal_coeff, pool);
     }
 
     // Hoist multiplied fractions before distributing over ADD (also check if collectLikeBases created one).
-    if(fold.has_frac || frame.size() != before_collect){
+    if(fold.has_frac || collected_bases){
         if(const Metadata* frac = simplifyMultipliedFractions(frame, literal_coeff, stack, pool))
             return *frac;
     }
 
     // Product-to-sum: cos(A) * cos(B) ⇒ (1/2) * (cos(A - B) + cos(A + B))
-    if(fold.has_cos || frame.size() != before_collect){
+    if(fold.has_cos || collected_bases){
         const size_t n_cur = frame.size();
         size_t first_cos = n_cur;
         size_t second_cos = n_cur;
@@ -953,7 +974,7 @@ const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, 
     }
 
     // Distribute over ADD factors directly into a single sum frame (avoids intermediate ADD nodes).
-    if(fold.has_add || frame.size() != before_collect){
+    if(fold.has_add || collected_bases){
         constexpr size_t kMaxDirectAdds = 16;
         constexpr size_t kMaxDirectTerms = 4096;
         std::array<const NaryNode*, kMaxDirectAdds> adds;
@@ -1237,6 +1258,94 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
         return Float::memoiseFloat(std::pow(b, e), pool);
     }
 
+    // Exponential/logarithm cancellations when base is Euler's number `e`:
+    //   e^(float) = exp(float),  e^(ln(u)) = u,  e^(y * ln(u)) = u^y,  e^(a + b) splits out simplifying terms.
+    if(&base == &E){
+        if(exp.type == TypeFloat)
+            return Float::memoiseFloat(std::exp(FloatNode::downcast(exp).payload), pool);
+        if(exp.type == TypeLn)
+            return UnaryNode::getChild(exp);
+
+        if(exp.type == TypeScalarMul){
+            // Pick the TypeLn factor with smallest Metadata::index for deterministic canonicalisation
+            // (e.g. e^(ln(x)*ln(y)) is invariant to unordered TypeScalarMul child order).
+            const NaryNode& mul = NaryNode::downcast(exp);
+            size_t best_ln = mul.nargs;
+            for(size_t i = 0; i < mul.nargs; ++i){
+                if(mul.args[i]->type == TypeLn){
+                    if(best_ln == mul.nargs || mul.args[i]->index < mul.args[best_ln]->index)
+                        best_ln = i;
+                }
+            }
+            if(best_ln < mul.nargs){
+                const Metadata& u = UnaryNode::getChild(*mul.args[best_ln]);
+                const Metadata* rest;
+                if(mul.nargs == 2){
+                    rest = mul.args[1 - best_ln];
+                }else{
+                    auto rest_frame = stack.frame();
+                    for(size_t j = 0; j < mul.nargs; ++j)
+                        if(j != best_ln) rest_frame.push(*mul.args[j]);
+                    rest = &scalarMul(rest_frame, stack, pool);
+                }
+                return scalarPow(u, *rest, stack, pool);
+            }
+        }
+
+        if(exp.type == TypeScalarAdd){
+            const NaryNode& add = NaryNode::downcast(exp);
+            auto trySimplifyTerm = [&](const Metadata& term) -> const Metadata* {
+                if(term.type == TypeLn) return &UnaryNode::getChild(term);
+                if(term.type == TypeScalarMul){
+                    const NaryNode& m = NaryNode::downcast(term);
+                    for(size_t i = 0; i < m.nargs; ++i){
+                        if(m.args[i]->type == TypeLn)
+                            return &scalarPow(E, term, stack, pool);
+                    }
+                }
+                return nullptr;
+            };
+
+            bool any_simplified = false;
+            for(const Metadata* term : add.kids()){
+                if(term->type == TypeLn){ any_simplified = true; break; }
+                if(term->type == TypeScalarMul){
+                    for(const Metadata* f : NaryNode::downcast(*term).kids()){
+                        if(f->type == TypeLn){ any_simplified = true; break; }
+                    }
+                    if(any_simplified) break;
+                }
+            }
+            if(any_simplified){
+                constexpr size_t kInlineCap = 16;
+                std::array<const Metadata*, kInlineCap> small_simp;
+                std::vector<const Metadata*> big_simp;
+                const Metadata** simp_ptr = small_simp.data();
+                if(add.nargs > kInlineCap) [[unlikely]] {
+                    big_simp.resize(add.nargs);
+                    simp_ptr = big_simp.data();
+                }
+                size_t num_simp = 0;
+                const Metadata* rem_sum;
+                {
+                    auto rem_frame = stack.frame();
+                    for(const Metadata* term : add.kids()){
+                        if(const Metadata* simp = trySimplifyTerm(*term))
+                            simp_ptr[num_simp++] = simp;
+                        else
+                            rem_frame.push(*term);
+                    }
+                    rem_sum = (rem_frame.size() == 0) ? &zero : &scalarAdd(rem_frame, stack, pool);
+                }
+                auto prod_frame = stack.frame();
+                for(size_t i = 0; i < num_simp; ++i) prod_frame.push(*simp_ptr[i]);
+                if(rem_sum != &zero)
+                    prod_frame.push(scalarPow(E, *rem_sum, stack, pool));
+                return scalarMul(prod_frame, stack, pool);
+            }
+        }
+    }
+
     // Power of a power: (x^a)^b ⇒ x^(a*b)
     // NOTE (soundness): branch-free algebraic rule (e.g. (x^2)^(1/2) -> x rather than |x|);
     // EVENTUALLY tighten for even roots / negative bases once `abs`/`sgn` assumptions are wired in.
@@ -1319,7 +1428,7 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
         }
     }
 
-    // Negative integer or rational exponent on non-numeric base: x^(-e) ⇒ 1 / x^e
+    // Negative exact exponent on non-numeric base: x^(-e) ⇒ 1 / x^e
     if(exp.type == TypeIntNativeNeg){
         const Metadata& pos_exp = Integer::memoiseIntPositive(NativeIntegerNode::downcast(exp).payload, pool);
         return makeFraction(one, scalarPow(base, pos_exp, stack, pool), stack, pool);
@@ -1327,6 +1436,20 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
     if(exp.type == TypeRatNativeNeg){
         const NativeRational r = NativeRationalNode::downcast(exp).payload;
         const Metadata& pos_exp = Rational::memoiseRationalPositiveAlreadyReduced(r, pool);
+        return makeFraction(one, scalarPow(base, pos_exp, stack, pool), stack, pool);
+    }
+    if(exp.type == TypeIntBig && mpz_sgn(&BigIntegerNode::downcast(exp).payload) < 0){
+        mpz_t pos_z;
+        mpz_init_set(pos_z, &BigIntegerNode::downcast(exp).payload);
+        mpz_neg_inplace(pos_z);
+        const Metadata& pos_exp = Integer::memoiseIntWithOwnership(*pos_z, pool);
+        return makeFraction(one, scalarPow(base, pos_exp, stack, pool), stack, pool);
+    }
+    if(exp.type == TypeRatBig && mpq_sgn(&BigRationalNode::downcast(exp).payload) < 0){
+        mpq_t pos_q;
+        mpq_init(pos_q);
+        mpq_neg(pos_q, &BigRationalNode::downcast(exp).payload);
+        const Metadata& pos_exp = Rational::memoiseRatWithOwnership(*pos_q, pool);
         return makeFraction(one, scalarPow(base, pos_exp, stack, pool), stack, pool);
     }
 

@@ -1,0 +1,59 @@
+#include <catch2/benchmark/catch_benchmark.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "ki_cas_exponential.h"
+#include "ki_cas_node_integers.h"
+#include "ki_cas_node_pool.h"
+#include "ki_cas_node_symbol.h"
+#include "ki_cas_scalar_algebra.h"
+
+using namespace KiCAS2;
+using namespace KiCAS2::Node;
+
+TEST_CASE("Exponential & Log benchmarks", "[!benchmark][Exponential]") {
+    NodePool pool;
+    NodeStack stack;
+
+    const Metadata& _2 = Integer::getStaticMemoisedPositive(2);
+    const Metadata& _10 = Integer::memoiseIntPositive(10, pool);
+    const Metadata& _10000 = Integer::memoiseIntPositive(10000, pool);
+    const Metadata& x = Symbol::createSymbol("x", pool);
+    const Metadata& y = Symbol::createSymbol("y", pool);
+
+    BENCHMARK("log_10(10000) ⇒ 4") {
+        const Metadata& res = scalarLog(_10000, _10, stack, pool);
+        return &res;
+    };
+
+    BENCHMARK("e^(2*ln(x) + 1) ⇒ e*x²") {
+        const Metadata& res = scalarExp(
+            scalarAdd(scalarMul(_2, scalarLn(x, stack, pool), stack, pool), Integer::getStaticMemoisedPositive(1), stack, pool),
+            stack, pool);
+        return &res;
+    };
+
+    BENCHMARK("cosh²(x) - sinh²(x) ⇒ 1") {
+        const Metadata& res = scalarSub(
+            scalarPow(scalarCosh(x, stack, pool), _2, stack, pool),
+            scalarPow(scalarSinh(x, stack, pool), _2, stack, pool),
+            stack, pool);
+        return &res;
+    };
+
+    BENCHMARK("sech²(x) + tanh²(x) ⇒ 1") {
+        const Metadata& res = scalarAdd(
+            scalarPow(scalarSech(x, stack, pool), _2, stack, pool),
+            scalarPow(scalarTanh(x, stack, pool), _2, stack, pool),
+            stack, pool);
+        return &res;
+    };
+
+    const Metadata& poly = scalarAdd(
+        scalarAdd(scalarPow(x, _2, stack, pool), scalarMul(_2, scalarMul(x, y, stack, pool), stack, pool), stack, pool),
+        scalarPow(y, _2, stack, pool),
+        stack, pool);
+    BENCHMARK("ln(x² + 2xy + y²) ⇒ 2*ln(x + y)") {
+        const Metadata& res = scalarLn(poly, stack, pool);
+        return &res;
+    };
+}

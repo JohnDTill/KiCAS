@@ -1,0 +1,307 @@
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "ki_cas_big_num_wrapper.h"
+#include "ki_cas_exponential.h"
+#include "ki_cas_node_floats.h"
+#include "ki_cas_node_integers.h"
+#include "ki_cas_node_pool.h"
+#include "ki_cas_node_rationals.h"
+#include "ki_cas_node_symbol.h"
+#include "ki_cas_node_unary.h"
+#include "ki_cas_printer.h"
+#include "ki_cas_scalar_algebra.h"
+
+#include <cmath>
+#include <initializer_list>
+#include <string>
+
+using namespace KiCAS2;
+using namespace KiCAS2::Node;
+
+namespace {
+
+const Metadata& addAll(NodeStack& stack, NodePool& pool, std::initializer_list<const Metadata*> args) {
+    auto f = stack.frame();
+    for(const Metadata* a : args) f.push(*a);
+    return scalarAdd(f, stack, pool);
+}
+
+const Metadata& mulAll(NodeStack& stack, NodePool& pool, std::initializer_list<const Metadata*> args) {
+    auto f = stack.frame();
+    for(const Metadata* a : args) f.push(*a);
+    return scalarMul(f, stack, pool);
+}
+
+}  // namespace
+
+TEST_CASE("Exponential & Log - Natural Log") {
+    {
+        NodePool pool;
+        NodeStack stack;
+
+        const Metadata& _0 = Integer::getStaticMemoisedPositive(0);
+        const Metadata& _1 = Integer::getStaticMemoisedPositive(1);
+        const Metadata& _2 = Integer::getStaticMemoisedPositive(2);
+        const Metadata& x = Symbol::createSymbol("x", pool);
+        const Metadata& y = Symbol::createSymbol("y", pool);
+
+        REQUIRE(scalarLn(_1, stack, pool) == _0);
+        REQUIRE(scalarLn(E, stack, pool) == _1);
+        REQUIRE(scalarLn(scalarPow(E, _2, stack, pool), stack, pool) == _2);
+        REQUIRE(scalarLn(scalarExp(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarExp(scalarLn(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarExp(scalarNeg(scalarLn(x, stack, pool), stack, pool), stack, pool) == scalarReciprocal(x, stack, pool));
+        REQUIRE(scalarExp(scalarMul(_2, scalarLn(x, stack, pool), stack, pool), stack, pool) == scalarPow(x, _2, stack, pool));
+        REQUIRE(scalarExp(scalarAdd(scalarLn(x, stack, pool), _1, stack, pool), stack, pool) == scalarMul(x, E, stack, pool));
+
+        REQUIRE(scalarLn(scalarMul(x, y, stack, pool), stack, pool) == scalarAdd(scalarLn(x, stack, pool), scalarLn(y, stack, pool), stack, pool));
+        REQUIRE(scalarLn(scalarDiv(x, y, stack, pool), stack, pool) == scalarSub(scalarLn(x, stack, pool), scalarLn(y, stack, pool), stack, pool));
+        REQUIRE(scalarLn(scalarPow(x, y, stack, pool), stack, pool) == scalarMul(y, scalarLn(x, stack, pool), stack, pool));
+        REQUIRE(scalarLn(scalarPow(x, scalarReciprocal(y, stack, pool), stack, pool), stack, pool) == scalarDiv(scalarLn(x, stack, pool), y, stack, pool));
+
+        std::string out;
+        appendStringTypeset(out, scalarLn(x, stack, pool));
+        REQUIRE(out == "ln(x)");
+    }
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+}
+
+TEST_CASE("Exponential & Log - Based Log & Prime Factorisation") {
+    {
+        NodePool pool;
+        NodeStack stack;
+
+        const Metadata& _0 = Integer::getStaticMemoisedPositive(0);
+        const Metadata& _1 = Integer::getStaticMemoisedPositive(1);
+        const Metadata& _2 = Integer::getStaticMemoisedPositive(2);
+        const Metadata& _N2 = Integer::getStaticMemoisedNegative(2);
+        const Metadata& _3 = Integer::getStaticMemoisedPositive(3);
+        const Metadata& _4 = Integer::getStaticMemoisedPositive(4);
+        const Metadata& _8 = Integer::getStaticMemoisedPositive(8);
+        const Metadata& _9 = Integer::getStaticMemoisedPositive(9);
+        const Metadata& _10 = Integer::memoiseIntPositive(10, pool);
+        const Metadata& _12 = Integer::memoiseIntPositive(12, pool);
+        const Metadata& _20 = Integer::memoiseIntPositive(20, pool);
+        const Metadata& _24 = Integer::memoiseIntPositive(24, pool);
+        const Metadata& _25 = Integer::memoiseIntPositive(25, pool);
+        const Metadata& _100 = Integer::memoiseIntPositive(100, pool);
+        const Metadata& half = Rational::getStaticMemoisedPositive(1, 2);
+        const Metadata& neg_half = Rational::getStaticMemoisedNegative(1, 2);
+        const Metadata& x = Symbol::createSymbol("x", pool);
+        const Metadata& y = Symbol::createSymbol("y", pool);
+
+        REQUIRE(scalarLog(_1, _3, stack, pool) == _0);
+        REQUIRE(scalarLog(x, x, stack, pool) == _1);
+        REQUIRE(scalarLog(scalarPow(x, _2, stack, pool), x, stack, pool) == _2);
+        REQUIRE(scalarLog(scalarPow(x, y, stack, pool), x, stack, pool) == y);
+        REQUIRE(scalarLog(x, E, stack, pool) == scalarLn(x, stack, pool));
+        REQUIRE(scalarLog(x, y, stack, pool) == scalarDiv(scalarLn(x, stack, pool), scalarLn(y, stack, pool), stack, pool));
+
+        REQUIRE(scalarLn(scalarSqrt(_2, stack, pool), stack, pool) == scalarDiv(scalarLn(_2, stack, pool), _2, stack, pool));
+        REQUIRE(scalarLn(half, stack, pool) == scalarNeg(scalarLn(_2, stack, pool), stack, pool));
+        REQUIRE(scalarLn(scalarDiv(_2, _3, stack, pool), stack, pool) == scalarSub(scalarLn(_2, stack, pool), scalarLn(_3, stack, pool), stack, pool));
+        REQUIRE(scalarLn(_4, stack, pool) == scalarMul(_2, scalarLn(_2, stack, pool), stack, pool));
+        REQUIRE(scalarLn(_12, stack, pool) == scalarAdd(scalarMul(_2, scalarLn(_2, stack, pool), stack, pool), scalarLn(_3, stack, pool), stack, pool));
+        REQUIRE(scalarLn(_24, stack, pool) == scalarAdd(scalarMul(_3, scalarLn(_2, stack, pool), stack, pool), scalarLn(_3, stack, pool), stack, pool));
+
+        REQUIRE(scalarLog(_8, _2, stack, pool) == _3);
+        REQUIRE(scalarDiv(scalarLn(_8, stack, pool), scalarLn(_2, stack, pool), stack, pool) == _3);
+        REQUIRE(scalarDiv(scalarLn(Integer::memoiseIntPositive(10000, pool), stack, pool), scalarLn(_10, stack, pool), stack, pool) == _4);
+        REQUIRE(scalarDiv(scalarLn(scalarSqrt(_2, stack, pool), stack, pool), scalarLn(half, stack, pool), stack, pool) == neg_half);
+
+        // Word integers larger than SPF table
+        REQUIRE(scalarLn(scalarPow(_2, _25, stack, pool), stack, pool) == scalarMul(_25, scalarLn(_2, stack, pool), stack, pool));
+        REQUIRE(scalarLn(scalarMul(_9, scalarPow(_2, _20, stack, pool), stack, pool), stack, pool) ==
+                scalarAdd(scalarMul(_20, scalarLn(_2, stack, pool), stack, pool), scalarMul(_2, scalarLn(_3, stack, pool), stack, pool), stack, pool));
+
+        // Word rationals
+        REQUIRE(scalarLn(scalarReciprocal(_4, stack, pool), stack, pool) == scalarMul(_N2, scalarLn(_2, stack, pool), stack, pool));
+        REQUIRE(scalarLn(scalarDiv(_8, _3, stack, pool), stack, pool) ==
+                scalarSub(scalarMul(_3, scalarLn(_2, stack, pool), stack, pool), scalarLn(_3, stack, pool), stack, pool));
+
+        // Big integers
+        REQUIRE(scalarLn(scalarPow(_2, _100, stack, pool), stack, pool) == scalarMul(_100, scalarLn(_2, stack, pool), stack, pool));
+        REQUIRE(scalarLn(scalarMul(_9, scalarPow(_2, _100, stack, pool), stack, pool), stack, pool) ==
+                scalarAdd(scalarMul(_100, scalarLn(_2, stack, pool), stack, pool), scalarMul(_2, scalarLn(_3, stack, pool), stack, pool), stack, pool));
+
+        // Big rationals
+        REQUIRE(scalarLn(scalarReciprocal(scalarPow(_2, _100, stack, pool), stack, pool), stack, pool) ==
+                scalarMul(scalarNeg(_100, stack, pool), scalarLn(_2, stack, pool), stack, pool));
+        REQUIRE(scalarLn(scalarDiv(scalarPow(_2, _100, stack, pool), _9, stack, pool), stack, pool) ==
+                scalarSub(scalarMul(_100, scalarLn(_2, stack, pool), stack, pool), scalarMul(_2, scalarLn(_3, stack, pool), stack, pool), stack, pool));
+    }
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+}
+
+TEST_CASE("Exponential & Log - Polynomial Factorisation") {
+    {
+        NodePool pool;
+        NodeStack stack;
+
+        const Metadata& _1 = Integer::getStaticMemoisedPositive(1);
+        const Metadata& _2 = Integer::getStaticMemoisedPositive(2);
+        const Metadata& _N1 = Integer::getStaticMemoisedNegative(1);
+        const Metadata& _N2 = Integer::getStaticMemoisedNegative(2);
+        const Metadata& half = Rational::getStaticMemoisedPositive(1, 2);
+        const Metadata& x = Symbol::createSymbol("x", pool);
+        const Metadata& y = Symbol::createSymbol("y", pool);
+
+        // ln(2x + 2y) = ln(2) + ln(x + y)
+        REQUIRE(scalarLn(scalarAdd(scalarMul(_2, x, stack, pool), scalarMul(_2, y, stack, pool), stack, pool), stack, pool) ==
+                scalarAdd(scalarLn(_2, stack, pool), scalarLn(scalarAdd(x, y, stack, pool), stack, pool), stack, pool));
+
+        // ln(0.5x + 0.5y) = ln(1/2) + ln(x + y)
+        REQUIRE(scalarLn(scalarAdd(scalarMul(half, x, stack, pool), scalarMul(half, y, stack, pool), stack, pool), stack, pool) ==
+                scalarAdd(scalarLn(half, stack, pool), scalarLn(scalarAdd(x, y, stack, pool), stack, pool), stack, pool));
+
+        // ln(e*x + e*y) = 1 + ln(x + y)
+        REQUIRE(scalarLn(scalarAdd(scalarMul(E, x, stack, pool), scalarMul(E, y, stack, pool), stack, pool), stack, pool) ==
+                scalarAdd(_1, scalarLn(scalarAdd(x, y, stack, pool), stack, pool), stack, pool));
+
+        // ln(x² + 2xy + y²) = 2*ln(x + y)
+        REQUIRE(scalarLn(addAll(stack, pool, {&scalarPow(x, _2, stack, pool), &mulAll(stack, pool, {&_2, &x, &y}), &scalarPow(y, _2, stack, pool)}), stack, pool) ==
+                scalarMul(_2, scalarLn(scalarAdd(x, y, stack, pool), stack, pool), stack, pool));
+
+        // ln(x⁻² + 2x⁻¹y + y²) = 2*ln(x⁻¹ + y)
+        REQUIRE(scalarLn(addAll(stack, pool, {
+                    &scalarPow(x, _N2, stack, pool),
+                    &mulAll(stack, pool, {&_2, &scalarPow(x, _N1, stack, pool), &y}),
+                    &scalarPow(y, _2, stack, pool)
+                }), stack, pool) ==
+                scalarMul(_2, scalarLn(scalarAdd(scalarPow(x, _N1, stack, pool), y, stack, pool), stack, pool), stack, pool));
+
+        // ln(x + 2√x + 1) = 2*ln(1 + √x)
+        REQUIRE(scalarLn(addAll(stack, pool, {&x, &scalarMul(_2, scalarSqrt(x, stack, pool), stack, pool), &_1}), stack, pool) ==
+                scalarMul(_2, scalarLn(scalarAdd(_1, scalarSqrt(x, stack, pool), stack, pool), stack, pool), stack, pool));
+
+        // ln(x + y + √(x + y)) = (1/2)*ln(x + y) + ln(1 + √(x + y))
+        REQUIRE(scalarLn(addAll(stack, pool, {&x, &y, &scalarSqrt(scalarAdd(x, y, stack, pool), stack, pool)}), stack, pool) ==
+                scalarAdd(
+                    scalarDiv(scalarLn(scalarAdd(x, y, stack, pool), stack, pool), _2, stack, pool),
+                    scalarLn(scalarAdd(_1, scalarSqrt(scalarAdd(x, y, stack, pool), stack, pool), stack, pool), stack, pool),
+                    stack, pool));
+
+        // Real-domain negative-leading-coeff polynomials: never fabricate ln(-1)
+        const Metadata& one_minus_x = scalarSub(_1, x, stack, pool);
+        REQUIRE(scalarLn(one_minus_x, stack, pool).type == TypeLn);
+        REQUIRE(scalarLn(scalarSub(_2, scalarMul(_2, x, stack, pool), stack, pool), stack, pool) ==
+                scalarAdd(scalarLn(_2, stack, pool), scalarLn(one_minus_x, stack, pool), stack, pool));
+        REQUIRE(scalarLn(scalarSub(_1, scalarPow(x, _2, stack, pool), stack, pool), stack, pool) ==
+                scalarAdd(scalarLn(one_minus_x, stack, pool), scalarLn(scalarAdd(_1, x, stack, pool), stack, pool), stack, pool));
+        const Metadata& neg_sq = scalarNeg(scalarPow(scalarAdd(x, _1, stack, pool), _2, stack, pool), stack, pool);
+        REQUIRE(scalarLn(neg_sq, stack, pool).type == TypeLn);
+    }
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+}
+
+TEST_CASE("Hyperbolic Functions") {
+    {
+        NodePool pool;
+        NodeStack stack;
+
+        const Metadata& _1 = Integer::getStaticMemoisedPositive(1);
+        const Metadata& _2 = Integer::getStaticMemoisedPositive(2);
+        const Metadata& half = Rational::getStaticMemoisedPositive(1, 2);
+        const Metadata& x = Symbol::createSymbol("x", pool);
+        const Metadata& y = Symbol::createSymbol("y", pool);
+
+        REQUIRE(scalarCosh(x, stack, pool) == scalarCosh(scalarNeg(x, stack, pool), stack, pool));
+        REQUIRE(scalarNeg(scalarSinh(x, stack, pool), stack, pool) == scalarSinh(scalarNeg(x, stack, pool), stack, pool));
+        REQUIRE(scalarNeg(scalarTanh(x, stack, pool), stack, pool) == scalarTanh(scalarNeg(x, stack, pool), stack, pool));
+        REQUIRE(scalarNeg(scalarCoth(x, stack, pool), stack, pool) == scalarCoth(scalarNeg(x, stack, pool), stack, pool));
+        REQUIRE(scalarSech(x, stack, pool) == scalarSech(scalarNeg(x, stack, pool), stack, pool));
+        REQUIRE(scalarNeg(scalarCsch(x, stack, pool), stack, pool) == scalarCsch(scalarNeg(x, stack, pool), stack, pool));
+
+        REQUIRE(scalarExp(x, stack, pool) == scalarAdd(scalarSinh(x, stack, pool), scalarCosh(x, stack, pool), stack, pool));
+        REQUIRE(scalarExp(scalarNeg(x, stack, pool), stack, pool) == scalarSub(scalarCosh(x, stack, pool), scalarSinh(x, stack, pool), stack, pool));
+        REQUIRE(scalarSub(scalarPow(scalarCosh(x, stack, pool), _2, stack, pool),
+                          scalarPow(scalarSinh(x, stack, pool), _2, stack, pool), stack, pool) == _1);
+        REQUIRE(scalarAdd(scalarPow(scalarSech(x, stack, pool), _2, stack, pool),
+                          scalarPow(scalarTanh(x, stack, pool), _2, stack, pool), stack, pool) == _1);
+        REQUIRE(scalarSub(scalarPow(scalarCoth(x, stack, pool), _2, stack, pool),
+                          scalarPow(scalarCsch(x, stack, pool), _2, stack, pool), stack, pool) == _1);
+
+        REQUIRE(scalarCosh(scalarAdd(x, y, stack, pool), stack, pool) ==
+                scalarAdd(scalarMul(scalarCosh(x, stack, pool), scalarCosh(y, stack, pool), stack, pool),
+                          scalarMul(scalarSinh(x, stack, pool), scalarSinh(y, stack, pool), stack, pool), stack, pool));
+
+        REQUIRE(scalarCosh(scalarArccosh(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarArccosh(scalarCosh(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarSinh(scalarArcsinh(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarArcsinh(scalarSinh(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarTanh(scalarArctanh(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarArctanh(scalarTanh(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarCoth(scalarArccoth(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarArccoth(scalarCoth(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarSech(scalarArcsech(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarArcsech(scalarSech(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarCsch(scalarArccsch(x, stack, pool), stack, pool) == x);
+        REQUIRE(scalarArccsch(scalarCsch(x, stack, pool), stack, pool) == x);
+
+        // cosh(arcsinh(x)) = √(1 + x²), sinh(arccosh(x)) = √(x² - 1)
+        REQUIRE(scalarCosh(scalarArcsinh(x, stack, pool), stack, pool) ==
+                scalarSqrt(scalarAdd(_1, scalarPow(x, _2, stack, pool), stack, pool), stack, pool));
+        REQUIRE(scalarSinh(scalarArccosh(x, stack, pool), stack, pool) ==
+                scalarSqrt(scalarSub(scalarPow(x, _2, stack, pool), _1, stack, pool), stack, pool));
+
+        REQUIRE(scalarPow(scalarCosh(x, stack, pool), _2, stack, pool) ==
+                scalarMul(half, scalarAdd(_1, scalarCosh(scalarMul(_2, x, stack, pool), stack, pool), stack, pool), stack, pool));
+        REQUIRE(scalarPow(scalarSinh(x, stack, pool), _2, stack, pool) ==
+                scalarMul(half, scalarSub(scalarCosh(scalarMul(_2, x, stack, pool), stack, pool), _1, stack, pool), stack, pool));
+    }
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+}
+
+TEST_CASE("Exponential & Hyperbolic - Floating Point Evaluation") {
+    {
+        NodePool pool;
+        NodeStack stack;
+
+        const Metadata& f05 = Float::memoiseFloat(0.5, pool);
+        const Metadata& f2 = Float::memoiseFloat(2.0, pool);
+
+        auto floatVal = [](const Metadata& n) -> double {
+            REQUIRE(n.type == TypeFloat);
+            return FloatNode::downcast(n).payload;
+        };
+
+        REQUIRE(floatVal(scalarExp(f05, stack, pool)) == Catch::Approx(std::exp(0.5)));
+        REQUIRE(floatVal(scalarPow(E, f05, stack, pool)) == Catch::Approx(std::exp(0.5)));
+        REQUIRE(floatVal(scalarLn(f2, stack, pool)) == Catch::Approx(std::log(2.0)));
+        REQUIRE(floatVal(scalarLog(f2, Float::memoiseFloat(8.0, pool), stack, pool)) ==
+                Catch::Approx(std::log(2.0) / std::log(8.0)));
+
+        REQUIRE(floatVal(scalarCosh(f05, stack, pool)) == Catch::Approx(std::cosh(0.5)));
+        REQUIRE(floatVal(scalarSinh(f05, stack, pool)) == Catch::Approx(std::sinh(0.5)));
+        REQUIRE(floatVal(scalarTanh(f05, stack, pool)) == Catch::Approx(std::tanh(0.5)));
+        REQUIRE(floatVal(scalarCoth(f05, stack, pool)) == Catch::Approx(1.0 / std::tanh(0.5)));
+        REQUIRE(floatVal(scalarSech(f05, stack, pool)) == Catch::Approx(1.0 / std::cosh(0.5)));
+        REQUIRE(floatVal(scalarCsch(f05, stack, pool)) == Catch::Approx(1.0 / std::sinh(0.5)));
+
+        REQUIRE(floatVal(scalarArccosh(f2, stack, pool)) == Catch::Approx(std::acosh(2.0)));
+        REQUIRE(floatVal(scalarArcsinh(f05, stack, pool)) == Catch::Approx(std::asinh(0.5)));
+        REQUIRE(floatVal(scalarArctanh(f05, stack, pool)) == Catch::Approx(std::atanh(0.5)));
+        REQUIRE(floatVal(scalarArccoth(f2, stack, pool)) == Catch::Approx(std::atanh(0.5)));
+        REQUIRE(floatVal(scalarArcsech(f05, stack, pool)) == Catch::Approx(std::acosh(2.0)));
+        REQUIRE(floatVal(scalarArccsch(f05, stack, pool)) == Catch::Approx(std::asinh(2.0)));
+
+        // Negated products must not fabricate ln(-1)
+        const Metadata& x = Symbol::createSymbol("x", pool);
+        const Metadata& _2 = Integer::getStaticMemoisedPositive(2);
+        const Metadata& _4 = Integer::getStaticMemoisedPositive(4);
+        const Metadata& neg_x = scalarNeg(x, stack, pool);
+        const Metadata& ln_neg_x = scalarLn(neg_x, stack, pool);
+        REQUIRE(ln_neg_x.type == TypeLn);
+        REQUIRE(&UnaryNode::getChild(ln_neg_x) == &neg_x);
+        REQUIRE(scalarLn(scalarMul(Integer::getStaticMemoisedNegative(2), x, stack, pool), stack, pool) ==
+                scalarAdd(scalarLn(_2, stack, pool), ln_neg_x, stack, pool));
+
+        // Affine fast path in scalarLn: pulls out rational content without FLINT
+        const Metadata& two_x_plus_4 = scalarAdd(scalarMul(_2, x, stack, pool), _4, stack, pool);
+        const Metadata& x_plus_2 = scalarAdd(x, _2, stack, pool);
+        REQUIRE(scalarLn(two_x_plus_4, stack, pool) ==
+                scalarAdd(scalarLn(_2, stack, pool), scalarLn(x_plus_2, stack, pool), stack, pool));
+    }
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+}
