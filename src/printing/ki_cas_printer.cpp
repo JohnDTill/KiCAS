@@ -196,6 +196,8 @@ static bool needsPostfixBaseParens(const Metadata& base) noexcept {
         case TypeIntNativeNeg:
         case TypeFactorial:
         case TypeMod:
+        case TypeDeriv:
+        case TypeIntegral:
         case TypeMatrixTranspose:
         case TypeMatrixPsuedoInverse:
         case TypeBinaryDecisionDiagram:
@@ -227,6 +229,56 @@ static void funcAppendTypeset(std::string& out, std::string_view name, const Met
     ctx.prec = PrecNone;
     appendTypeset(out, UnaryNode::getChild(node), ctx);
     out += ')';
+}
+
+static void scalarFuncAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    const NaryNode& n = NaryNode::downcast(node);
+    ctx.prec = PrecNone;
+    appendTypeset(out, n.front(), ctx);
+    out += '(';
+    bool first = true;
+    for(const Metadata* arg : n.kidsFrom2nd()){
+        if(!first) out += ", ";
+        first = false;
+        appendTypeset(out, *arg, ctx);
+    }
+    out += ')';
+}
+
+static void derivAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    const BinaryNode& n = BinaryNode::downcast(node);
+    const bool wrap = ctx.prec > PrecMul;
+    if(wrap) out += '(';
+    ctx.prec = PrecNone;
+    out += "∂(";
+    appendTypeset(out, *n.lhs, ctx);
+    out += ")/∂";
+    if(n.rhs->type == TypeDerivWrt){
+        out += '(';
+        const NaryNode& w = NaryNode::downcast(*n.rhs);
+        bool first = true;
+        for(const Metadata* v : w.kids()){
+            if(!first) out += ", ";
+            first = false;
+            appendTypeset(out, *v, ctx);
+        }
+        out += ')';
+    }else{
+        appendTypeset(out, *n.rhs, ctx);
+    }
+    if(wrap) out += ')';
+}
+
+static void integralAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
+    const BinaryNode& n = BinaryNode::downcast(node);
+    const bool wrap = ctx.prec > PrecAdd;
+    if(wrap) out += '(';
+    ctx.prec = PrecNone;
+    out += "∫(";
+    appendTypeset(out, *n.lhs, ctx);
+    out += ")ⅆ";
+    appendTypeset(out, *n.rhs, ctx);
+    if(wrap) out += ')';
 }
 
 static void factorialAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
@@ -653,6 +705,9 @@ static void appendTypeset(std::string& out, const Metadata& node, TypesetContext
         case TypeFloor: bracketAppendTypeset(out, "⌊", "⌋", node, ctx); break;
         case TypeBinomial: binomialAppendTypeset(out, node, ctx); break;
         case TypeMod: modAppendTypeset(out, node, ctx); break;
+        case TypeScalarFunc: scalarFuncAppendTypeset(out, node, ctx); break;
+        case TypeDeriv: derivAppendTypeset(out, node, ctx); break;
+        case TypeIntegral: integralAppendTypeset(out, node, ctx); break;
         case TypeSymbol: out += SymbolNode::downcast(node).str; break;
         case TypeRatNativeNeg: natratAppendTypeset<is_term, true>(out, node); break;
         case TypeRatNativePos: natratAppendTypeset<false, false>(out, node); break;

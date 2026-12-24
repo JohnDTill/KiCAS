@@ -66,6 +66,8 @@ set(SRC_FILES
     ${INC}/printing/ki_cas_printer.h
     ${SRC}/symbolic/ki_cas_boolean_algebra.cpp
     ${INC}/symbolic/ki_cas_boolean_algebra.h
+    ${SRC}/symbolic/ki_cas_calculus.cpp
+    ${INC}/symbolic/ki_cas_calculus.h
     ${SRC}/symbolic/ki_cas_exponential.cpp
     ${INC}/symbolic/ki_cas_exponential.h
     ${SRC}/symbolic/ki_cas_integer_functions.cpp
@@ -80,6 +82,7 @@ set(SRC_FILES
     ${INC}/symbolic/ki_cas_sign.h
     ${SRC}/symbolic/ki_cas_trigonometry.cpp
     ${INC}/symbolic/ki_cas_trigonometry.h
+    ${INC}/ki_cas.h
     ${INC}/ki_cas_test_hooks.h
     ${INC}/ki_cas_typesetting_flags.h
 )
@@ -173,6 +176,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/unittest/test_exponential.cpp
         test/unittest/test_integer_functions.cpp
         test/unittest/test_matrix_algebra.cpp
+        test/unittest/test_calculus.cpp
     )
     target_compile_definitions(Tests PRIVATE TEST_BUILD)
     if(CONFIRM_32BIT)
@@ -202,6 +206,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/benchmark/unit_benchmark/benchmark_exponential.cpp
         test/benchmark/unit_benchmark/benchmark_integer_functions.cpp
         test/benchmark/unit_benchmark/benchmark_matrix_algebra.cpp
+        test/benchmark/unit_benchmark/benchmark_calculus.cpp
     )
     target_compile_definitions(Benchmarks PRIVATE TEST_BUILD)
     set_property(TARGET Benchmarks PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)

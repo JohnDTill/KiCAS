@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "ki_cas_big_num_wrapper.h"
+#include "ki_cas_calculus.h"
 #include "ki_cas_integer_functions.h"
 #include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
@@ -56,6 +57,7 @@ TEST_CASE("Integer Functions - Factorial, Binomial, Ceil, Floor, Mod") {
         REQUIRE(scalarFactorial(_10, pool) == Integer::memoiseIntPositive(3628800, pool));
         REQUIRE(scalarFactorial(_20, pool) == intFromStr("2432902008176640000", pool));
         REQUIRE(scalarFactorial(_30, pool) == intFromStr("265252859812191058636308480000000", pool));
+        REQUIRE(scalarReplace(scalarFactorial(x, pool), x, _5, stack, pool) == Integer::memoiseIntPositive(120, pool));
         REQUIRE(scalarSgn(scalarFactorial(x, pool), stack, pool) == _1);
 
         // Binomial coefficient

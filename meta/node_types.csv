@@ -19,11 +19,15 @@ Ceil,Unary,
 Floor,Unary,
 ScalarPower,Binary,
 ScalarFrac,Binary,
+Deriv,Binary,
+Integral,Binary,
 Binomial,Binary,
 Mod,Binary,
 MatrixPower,Binary,
 MatrixScalarMul,Binary,
 ScalarAdd,N-ary,Y
 ScalarMul,N-ary,Y
+DerivWrt,N-ary,N
+ScalarFunc,N-ary,N
 MatrixAdd,N-ary,Y
 MatrixMul,N-ary,N
