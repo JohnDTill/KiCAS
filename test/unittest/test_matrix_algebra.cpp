@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "ki_cas_big_num_wrapper.h"
+#include "ki_cas_calculus.h"
 #include "ki_cas_matrix_algebra.h"
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_pool.h"
@@ -207,11 +208,11 @@ TEST_CASE("Matrices - Transpose, Determinant, Trace, Pseudo-Inverse, Printing") 
         REQUIRE(matrixTrace(matMulAll(stack, pool, {&matrixPow(A, a, stack, pool), &B, &matrixPow(A, b, stack, pool)}), stack, pool) ==
                 matrixTrace(matrixMul(B, matrixPow(A, scalarAdd(a, b, stack, pool), stack, pool), stack, pool), stack, pool));
 
-        // Matrix substitution & elementwise differentiation (re-enabled when calculus is ported)
-        // const Metadata& diag_a = createMatrix({{&a, &_0}, {&_0, &a}}, pool);
-        // REQUIRE(scalarReplace(diag_a, a, _1, stack, pool) == MATRIXIDENTITY);
-        // const Metadata& M_a = createMatrix({{&scalarPow(a, _2, stack, pool), &a}, {&_1, &_0}}, pool);
-        // REQUIRE(scalarDerive(M_a, a, stack, pool) == createMatrix({{&scalarMul(_2, a, stack, pool), &_1}, {&_0, &_0}}, pool));
+        // Matrix substitution & elementwise differentiation
+        const Metadata& diag_a = createMatrix({{&a, &_0}, {&_0, &a}}, pool);
+        REQUIRE(scalarReplace(diag_a, a, _1, stack, pool) == MATRIXIDENTITY);
+        const Metadata& M_a = createMatrix({{&scalarPow(a, _2, stack, pool), &a}, {&_1, &_0}}, pool);
+        REQUIRE(scalarDerive(M_a, a, stack, pool) == createMatrix({{&scalarMul(_2, a, stack, pool), &_1}, {&_0, &_0}}, pool));
 
         // Pseudo-inverse
         REQUIRE(matrixPseudoInverse(matrixTranspose(A, stack, pool), stack, pool) ==
