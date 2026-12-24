@@ -1,6 +1,7 @@
 #ifndef KI_CAS_INTEGER_FUNCTIONS_H
 #define KI_CAS_INTEGER_FUNCTIONS_H
 
+#include "ki_cas_node_stack.h"
 #include "ki_cas_node_template.h"
 
 namespace KiCAS2 {
@@ -15,6 +16,7 @@ const Metadata& scalarBinomial(const Metadata& n, const Metadata& k, NodePool& p
 const Metadata& scalarCeil(const Metadata& arg, NodePool& pool);
 const Metadata& scalarFloor(const Metadata& arg, NodePool& pool);
 const Metadata& scalarMod(const Metadata& lhs, const Metadata& rhs, NodePool& pool);
+const Metadata& scalarMod(const Metadata& lhs, const Metadata& rhs, NodeStack& stack, NodePool& pool);
 
 }  // namespace Node
 

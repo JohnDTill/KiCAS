@@ -1,6 +1,8 @@
 #include "ki_cas_scalar_algebra.h"
 
 #include "ki_cas_big_num_wrapper.h"
+#include "ki_cas_boolean_algebra.h"
+#include "ki_cas_nan_conditions.h"
 #include "ki_cas_real_value.h"
 #include "ki_cas_integer_factor.h"
 #include "ki_cas_native_integer.h"
@@ -328,10 +330,6 @@ MulFoldInfo foldMulNumbers(NodeStack::Frame& frame) {
             s[write++] = node;
         }
     }
-    if(info.coeff.isZero()){
-        frame.shrinkTo(0);
-        return info;
-    }
     frame.shrinkTo(write);
     return info;
 }
@@ -454,6 +452,25 @@ bool collectLikeBases(
     for(size_t i = n; i-- > 0;){
         if(frame[i] == nullptr || links[i] == 0) continue;
         const Metadata& base = getBase(*frame[i]);
+
+        // Record NaN condition if any combined exponent can be <= 0 when base == 0 (e.g. x⁻¹ * x² ⇒ x).
+        const Metadata& base_zero = predIsZero(base, stack, pool);
+        if(&base_zero != &FALSE){
+            auto neg_frame = stack.frame();
+            for(uint32_t cur = static_cast<uint32_t>(i + 1); cur != 0; cur = links[cur - 1]){
+                const Metadata& exp_le = predIsNonPositive(getExponent(*frame[cur - 1]), stack, pool);
+                if(&exp_le == &TRUE){
+                    neg_frame.shrinkTo(0);
+                    neg_frame.push(TRUE);
+                    break;
+                }
+                if(&exp_le != &FALSE) neg_frame.push(exp_le);
+            }
+            if(!neg_frame.empty()){
+                const Metadata& any_neg = logicalOr(neg_frame, pool);
+                registerNanCondition(logicalAnd(base_zero, any_neg, pool), NanReason::DivisionByZero, stack);
+            }
+        }
 
         const Metadata* combined_exp;
         {
@@ -765,8 +782,14 @@ const Metadata& makeFraction(
     const Metadata& zero = Integer::getStaticMemoisedPositive(0);
     const Metadata& one = Integer::getStaticMemoisedPositive(1);
 
-    if(&num_in == &zero && den_in.type != TypeFloat) return zero;
-    if(&num_in == &den_in && den_in.type != TypeFloat) return one;
+    if(&num_in == &zero && den_in.type != TypeFloat){
+        registerNanCondition(predIsZero(den_in, stack, pool), NanReason::DivisionByZero, stack);
+        return zero;
+    }
+    if(&num_in == &den_in && den_in.type != TypeFloat){
+        registerNanCondition(predIsZero(den_in, stack, pool), NanReason::DivisionByZero, stack);
+        return one;
+    }
 
     if(isNumber(den_in.type)){
         RealValue inv = RealValue::fromNode(den_in);
@@ -795,7 +818,10 @@ const Metadata& makeFraction(
         const Metadata& inv_node = inv.memoise(pool);
         num = &scalarMul(*num, inv_node, stack, pool);
         den = &scalarMul(*den, inv_node, stack, pool);
-        if(num == den) return one;
+        if(num == den){
+            registerNanCondition(predIsZero(*den, stack, pool), NanReason::DivisionByZero, stack);
+            return one;
+        }
         if(isExactNumber(den->type)){
             RealValue d_inv = RealValue::fromNode(*den);
             d_inv.invert();
@@ -854,12 +880,14 @@ const Metadata& makeFraction(
                     getExponent(*num_ptr[ni]), getExponent(*den_ptr[di]), stack, pool);
                 cancelled = true;
                 if(&diff == &zero){
+                    registerNanCondition(predIsZero(d_base, stack, pool), NanReason::DivisionByZero, stack);
                     num_ptr[ni] = nullptr;
                     den_ptr[di] = nullptr;
                 }else if(isNegativeExactNumber(diff)){
                     num_ptr[ni] = nullptr;
                     den_ptr[di] = &scalarPow(d_base, scalarNeg(diff, stack, pool), stack, pool);
                 }else{
+                    registerNanCondition(predIsZero(d_base, stack, pool), NanReason::DivisionByZero, stack);
                     den_ptr[di] = nullptr;
                     num_ptr[ni] = &scalarPow(d_base, diff, stack, pool);
                 }
@@ -893,8 +921,10 @@ const Metadata& makeFraction(
                 if(&num_scale != &one){
                     RealValue inv = RealValue::fromNode(num_scale);
                     inv.invert();
-                    if(&scalarMul(*num, inv.memoise(pool), stack, pool) == den)
+                    if(&scalarMul(*num, inv.memoise(pool), stack, pool) == den){
+                        registerNanCondition(predIsZero(*den, stack, pool), NanReason::DivisionByZero, stack);
                         return num_scale;
+                    }
                 }
             }
             return Binary::memoiseBinary<TypeScalarFrac>(*num, *den, pool);
@@ -916,11 +946,34 @@ const Metadata& makeFraction(
     return Binary::memoiseBinary<TypeScalarFrac>(*num, *den, pool);
 }
 
+void recordZeroAnnihilatedSingularity(const Metadata& f, NodeStack& stack, NodePool& pool) {
+    if(f.type == TypeScalarFrac){
+        registerNanCondition(predIsZero(*BinaryNode::downcast(f).rhs, stack, pool), NanReason::DivisionByZero, stack);
+    }else if(f.type == TypeScalarPower){
+        const BinaryNode& p = BinaryNode::downcast(f);
+        const Metadata& base_zero = predIsZero(*p.lhs, stack, pool);
+        if(&base_zero != &FALSE){
+            const Metadata& exp_le = predIsNonPositive(*p.rhs, stack, pool);
+            if(&exp_le != &FALSE)
+                registerNanCondition(logicalAnd(base_zero, exp_le, pool), NanReason::DivisionByZero, stack);
+        }
+    }else if(f.type == TypeScalarMul){
+        for(const Metadata* kid : NaryNode::downcast(f).kids())
+            recordZeroAnnihilatedSingularity(*kid, stack, pool);
+    }
+}
+
 /// Core canonicalisation of an already-flattened MUL frame.
 const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, NodePool& pool) {
     MulFoldInfo fold = foldMulNumbers(frame);
     RealValue& literal_coeff = fold.coeff;
-    if(literal_coeff.isZero()) return literal_coeff.memoise(pool);
+    if(literal_coeff.isZero()){
+        if(!literal_coeff.isFloat()){
+            for(const Metadata* f : frame.span())
+                recordZeroAnnihilatedSingularity(*f, stack, pool);
+        }
+        return literal_coeff.memoise(pool);
+    }
 
     if(fold.has_numeric_root){
         foldIrrationalFactors(frame, literal_coeff, pool);
@@ -1211,8 +1264,14 @@ const Metadata& scalarMul(const Metadata& lhs, const Metadata& rhs, NodeStack& s
         return prod.memoise(pool);
     }
 
-    if(lhs.type == TypeZero || rhs.type == TypeZero)
+    if(lhs.type == TypeZero){
+        recordZeroAnnihilatedSingularity(rhs, stack, pool);
         return Integer::getStaticMemoisedPositive(0);
+    }
+    if(rhs.type == TypeZero){
+        recordZeroAnnihilatedSingularity(lhs, stack, pool);
+        return Integer::getStaticMemoisedPositive(0);
+    }
     if(lhs.type == TypeFloat && FloatNode::downcast(lhs).payload == static_cast<FloatingPoint>(0.0))
         return lhs;
     if(rhs.type == TypeFloat && FloatNode::downcast(rhs).payload == static_cast<FloatingPoint>(0.0))
@@ -1266,16 +1325,24 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
     constexpr const Metadata& zero = Integer::getStaticMemoisedPositive(0);
     constexpr const Metadata& one = Integer::getStaticMemoisedPositive(1);
 
-    if(&exp == &zero) return (base.type == TypeFloat) ? Float::memoiseFloat(static_cast<FloatingPoint>(1.0), pool) : one;
+    if(&exp == &zero){
+        registerNanCondition(predIsZero(base, stack, pool), NanReason::ZeroToNonPositivePower, stack);
+        return (base.type == TypeFloat) ? Float::memoiseFloat(static_cast<FloatingPoint>(1.0), pool) : one;
+    }
     if(&exp == &one) return base;
     if(&base == &one) return (exp.type == TypeFloat) ? Float::memoiseFloat(static_cast<FloatingPoint>(1.0), pool) : one;
     if(&base == &zero){
         if(exp.type == TypeFloat){
             const FloatingPoint e = FloatNode::downcast(exp).payload;
+            if(e <= static_cast<FloatingPoint>(0.0))
+                registerNanCondition(TRUE, NanReason::ZeroToNonPositivePower, stack);
             return Float::memoiseFloat(std::pow(static_cast<FloatingPoint>(0.0), e), pool);
         }
-        if(isNegativeExactNumber(exp))
+        if(isNegativeExactNumber(exp)){
+            registerNanCondition(TRUE, NanReason::ZeroToNonPositivePower, stack);
             return Binary::memoiseBinary<TypeScalarPower>(base, exp, pool);
+        }
+        registerNanCondition(predIsNonPositive(exp, stack, pool), NanReason::ZeroToNonPositivePower, stack);
         return zero;
     }
 
@@ -1379,6 +1446,14 @@ const Metadata& scalarPow(const Metadata& base, const Metadata& exp, NodeStack& 
     // EVENTUALLY tighten for even roots / negative bases once `abs`/`sgn` assumptions are wired in.
     if(base.type == TypeScalarPower){
         const BinaryNode& bp = BinaryNode::downcast(base);
+        const Metadata& base_zero = predIsZero(*bp.lhs, stack, pool);
+        if(&base_zero != &FALSE){
+            const Metadata& a_le = predIsNonPositive(*bp.rhs, stack, pool);
+            const Metadata& b_le = predIsNonPositive(exp, stack, pool);
+            const Metadata& any_le = logicalOr(a_le, b_le, pool);
+            if(&any_le != &FALSE)
+                registerNanCondition(logicalAnd(base_zero, any_le, pool), NanReason::ZeroToNonPositivePower, stack);
+        }
         return scalarPow(*bp.lhs, scalarMul(*bp.rhs, exp, stack, pool), stack, pool);
     }
 

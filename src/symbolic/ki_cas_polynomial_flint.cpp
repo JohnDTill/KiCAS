@@ -2,6 +2,7 @@
 
 #include "ki_cas_big_num_wrapper.h"
 #include "ki_cas_exponential.h"
+#include "ki_cas_nan_conditions.h"
 #include "ki_cas_node_binary.h"
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_nary.h"
@@ -641,6 +642,8 @@ std::pair<const Metadata*, const Metadata*> attemptPolynomialFractionReduction(
                 fmpq_poly_div(red_num, num_poly, gcd);
                 fmpq_poly_div(red_den, den_poly, gcd);
                 const Metadata& var_node = buildSingleVarNode(state.vars[0], stack, pool);
+                const Metadata& gcd_node = nodeFromFmpqPoly(gcd, var_node, stack, pool);
+                registerNanCondition(predIsZero(gcd_node, stack, pool), NanReason::DivisionByZero, stack);
                 result = {
                     &nodeFromFmpqPoly(red_num, var_node, stack, pool),
                     &nodeFromFmpqPoly(red_den, var_node, stack, pool)
@@ -686,6 +689,8 @@ std::pair<const Metadata*, const Metadata*> attemptPolynomialFractionReduction(
     if(ok && !fmpq_mpoly_is_one(gcd, ctx)){
         const auto var_nodes = buildVarNodes(state, stack, pool);
         const std::span<const Metadata* const> var_span(var_nodes.data(), var_nodes.size());
+        const Metadata& gcd_node = nodeFromFlintPoly(gcd, ctx, var_span, state.exp, stack, pool);
+        registerNanCondition(predIsZero(gcd_node, stack, pool), NanReason::DivisionByZero, stack);
         const Metadata& new_num = nodeFromFlintPoly(reduced_num, ctx, var_span, state.exp, stack, pool);
         const Metadata& new_den = nodeFromFlintPoly(reduced_den, ctx, var_span, state.exp, stack, pool);
         result = {&new_num, &new_den};

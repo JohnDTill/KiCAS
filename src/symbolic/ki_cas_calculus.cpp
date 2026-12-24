@@ -1,9 +1,12 @@
 #include "ki_cas_calculus.h"
 
+#include "ki_cas_boolean_algebra.h"
 #include "ki_cas_exponential.h"
 #include "ki_cas_integer_functions.h"
 #include "ki_cas_matrix_algebra.h"
+#include "ki_cas_nan_conditions.h"
 #include "ki_cas_node_binary.h"
+#include "ki_cas_node_binary_decision_diagram.h"
 #include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_matrix.h"
@@ -114,6 +117,8 @@ bool dependsOnImpl(
         case TypeFactorial:
         case TypeCeil:
         case TypeFloor:
+        case TypePredEqZero:
+        case TypePredLeZero:
         case TypeMatrixTranspose:
         case TypeMatrixPsuedoInverse:
         case TypeMatrixDet:
@@ -147,6 +152,12 @@ bool dependsOnImpl(
             for(const Metadata* arg : NaryNode::downcast(expr).kidsFrom2nd())
                 if(dependsOnImpl(*arg, var, visited)) return true;
             return false;
+        case TypeBinaryDecisionDiagram: {
+            const BinaryDecisionDiagramNode& b = BinaryDecisionDiagramNode::downcast(expr);
+            return dependsOnImpl(*b.var, var, visited) ||
+                   dependsOnImpl(*b.hi, var, visited) ||
+                   dependsOnImpl(*b.lo, var, visited);
+        }
         default:
             return false;
     }
@@ -213,6 +224,32 @@ const Metadata& replaceImpl(
             if(&nc != &c) res = &scalarFloor(nc, pool);
             break;
         }
+        case TypePredEqZero: {
+            const Metadata& c = UnaryNode::getChild(expr);
+            const Metadata& nc = replaceImpl(c, target, replacement, memo, stack, pool);
+            if(&nc != &c) res = &predIsZero(nc, stack, pool);
+            break;
+        }
+        case TypePredLeZero: {
+            const Metadata& c = UnaryNode::getChild(expr);
+            const Metadata& nc = replaceImpl(c, target, replacement, memo, stack, pool);
+            if(&nc != &c) res = &predIsNonPositive(nc, stack, pool);
+            break;
+        }
+        case TypeBinaryDecisionDiagram: {
+            const BinaryDecisionDiagramNode& b = BinaryDecisionDiagramNode::downcast(expr);
+            const Metadata& nv = replaceImpl(*b.var, target, replacement, memo, stack, pool);
+            const Metadata& nhi = replaceImpl(*b.hi, target, replacement, memo, stack, pool);
+            const Metadata& nlo = replaceImpl(*b.lo, target, replacement, memo, stack, pool);
+            if(&nv != b.var || &nhi != b.hi || &nlo != b.lo){
+                // ite(nv, nhi, nlo) = (nv ∧ nhi) ∨ (¬nv ∧ nlo)
+                res = &logicalOr(
+                    logicalAnd(nv, nhi, pool),
+                    logicalAnd(logicalNot(nv, pool), nlo, pool),
+                    pool);
+            }
+            break;
+        }
         case TypeBinomial: {
             const BinaryNode& b = BinaryNode::downcast(expr);
             const Metadata& nl = replaceImpl(*b.lhs, target, replacement, memo, stack, pool);
@@ -224,7 +261,7 @@ const Metadata& replaceImpl(
             const BinaryNode& b = BinaryNode::downcast(expr);
             const Metadata& nl = replaceImpl(*b.lhs, target, replacement, memo, stack, pool);
             const Metadata& nr = replaceImpl(*b.rhs, target, replacement, memo, stack, pool);
-            if(&nl != b.lhs || &nr != b.rhs) res = &scalarMod(nl, nr, pool);
+            if(&nl != b.lhs || &nr != b.rhs) res = &scalarMod(nl, nr, stack, pool);
             break;
         }
         case TypeScalarPower: {
@@ -508,6 +545,8 @@ bool containsUnevaluatedIntegralImpl(const Metadata& expr, const Metadata& wrt, 
         case TypeFactorial:
         case TypeCeil:
         case TypeFloor:
+        case TypePredEqZero:
+        case TypePredLeZero:
         case TypeMatrixTranspose:
         case TypeMatrixPsuedoInverse:
         case TypeMatrixDet:
@@ -741,6 +780,7 @@ const Metadata& deriveCompute(
         }
 
         case TypeSgn:
+            registerNanCondition(predIsZero(UnaryNode::getChild(expr), stack, pool), NanReason::DerivativeAtDiscontinuity, stack);
             return zero;  // Piecewise constant (except at u = 0)
 
         case TypeMatrix: {
@@ -1024,11 +1064,14 @@ const Metadata& scalarIntegrate(const Metadata& expr, const Metadata& wrt, NodeS
 
             // Logarithmic derivative u-substitution: if num / d(den)/dx is constant k, ∫ num/den dx = k * ln(den).
             // Automatically handles ∫ tan(x) dx, ∫ cot(x) dx, ∫ tanh(x) dx, ∫ 2x/(x²+1) dx, etc.
+            auto probe_nan = stack.nanScope();
             const Metadata& d_den = scalarDerive(*f.rhs, wrt, stack, pool);
             if(&d_den != &zero){
                 const Metadata& ratio = scalarDiv(*f.lhs, d_den, stack, pool);
-                if(!scalarDependsOn(ratio, wrt))
+                if(!scalarDependsOn(ratio, wrt)){
+                    probe_nan.commit();
                     return scalarMul(ratio, scalarLn(*f.rhs, stack, pool), stack, pool);
+                }
             }
             break;
         }

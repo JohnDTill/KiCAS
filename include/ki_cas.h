@@ -29,6 +29,7 @@
 #include "ki_cas_exponential.h"
 #include "ki_cas_integer_functions.h"
 #include "ki_cas_matrix_algebra.h"
+#include "ki_cas_nan_conditions.h"
 #include "ki_cas_polynomial_flint.h"
 #include "ki_cas_scalar_algebra.h"
 #include "ki_cas_sign.h"

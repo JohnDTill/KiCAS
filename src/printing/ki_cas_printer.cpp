@@ -201,6 +201,8 @@ static bool needsPostfixBaseParens(const Metadata& base) noexcept {
         case TypeMatrixTranspose:
         case TypeMatrixPsuedoInverse:
         case TypeBinaryDecisionDiagram:
+        case TypePredEqZero:
+        case TypePredLeZero:
             return true;
         case TypeIntBig:
             return mpz_sgn(&BigIntegerNode::downcast(base).payload) < 0;
@@ -302,6 +304,16 @@ static void bracketAppendTypeset(
     ctx.prec = PrecNone;
     appendTypeset(out, UnaryNode::getChild(node), ctx);
     out += close;
+}
+
+static void predAppendTypeset(
+    std::string& out, std::string_view op, const Metadata& node, TypesetContext ctx) {
+    const bool wrap = ctx.prec > PrecNone;
+    if(wrap) out += '(';
+    ctx.prec = PrecNone;
+    appendTypeset(out, UnaryNode::getChild(node), ctx);
+    out += op;
+    if(wrap) out += ')';
 }
 
 static void modAppendTypeset(std::string& out, const Metadata& node, TypesetContext ctx) {
@@ -703,6 +715,8 @@ static void appendTypeset(std::string& out, const Metadata& node, TypesetContext
         case TypeFactorial: factorialAppendTypeset(out, node, ctx); break;
         case TypeCeil: bracketAppendTypeset(out, "⌈", "⌉", node, ctx); break;
         case TypeFloor: bracketAppendTypeset(out, "⌊", "⌋", node, ctx); break;
+        case TypePredEqZero: predAppendTypeset(out, " = 0", node, ctx); break;
+        case TypePredLeZero: predAppendTypeset(out, " ≤ 0", node, ctx); break;
         case TypeBinomial: binomialAppendTypeset(out, node, ctx); break;
         case TypeMod: modAppendTypeset(out, node, ctx); break;
         case TypeScalarFunc: scalarFuncAppendTypeset(out, node, ctx); break;
