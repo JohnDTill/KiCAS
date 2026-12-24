@@ -110,6 +110,27 @@ void NodeStack::freeHeap() noexcept {
     mi_free_size(ptr, cap * sizeof(const Metadata*));
 }
 
+void NodeStack::growNan(size_t min_cap) {
+    size_t new_cap = nan_cap * 2;
+    while(new_cap < min_cap) new_cap *= 2;
+    const size_t new_bytes = new_cap * sizeof(NanConditionEntry);
+    void* raw;
+    if(nan_ptr == inline_nan_buf){
+        raw = mi_malloc(new_bytes);
+        if(!raw) [[unlikely]] throw std::bad_alloc();
+        if(nan_sz != 0) std::memcpy(raw, inline_nan_buf, nan_sz * sizeof(NanConditionEntry));
+    }else{
+        raw = mi_realloc(nan_ptr, new_bytes);
+        if(!raw) [[unlikely]] throw std::bad_alloc();
+    }
+    nan_ptr = static_cast<NanConditionEntry*>(raw);
+    nan_cap = new_cap;
+}
+
+void NodeStack::freeNanHeap() noexcept {
+    mi_free_size(nan_ptr, nan_cap * sizeof(NanConditionEntry));
+}
+
 NodePool::NodePool(size_t initial_buffer_size) NOEXCEPT_IN_RELEASE
     : mem(initial_buffer_size), nary_manager(scratch_space, num_nodes) {
     #ifndef NDEBUG

@@ -1,5 +1,7 @@
 #include "ki_cas_matrix_algebra.h"
 
+#include "ki_cas_boolean_algebra.h"
+#include "ki_cas_nan_conditions.h"
 #include "ki_cas_node_binary.h"
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_matrix.h"
@@ -464,6 +466,23 @@ const Metadata& matrixMul(std::span<const Metadata* const> args, NodeStack& stac
             size_t j = i + 1;
             while(j < len && &getMatBase(*work[j]) == &base) ++j;
             if(j - i >= 2){
+                const Metadata& sing = predMatrixSingular(base, stack, pool);
+                if(&sing != &FALSE){
+                    auto neg_frame = stack.frame();
+                    for(size_t k = i; k < j; ++k){
+                        const Metadata& exp_le = predIsNonPositive(getMatExp(*work[k]), stack, pool);
+                        if(&exp_le == &TRUE){
+                            neg_frame.shrinkTo(0);
+                            neg_frame.push(TRUE);
+                            break;
+                        }
+                        if(&exp_le != &FALSE) neg_frame.push(exp_le);
+                    }
+                    if(!neg_frame.empty()){
+                        const Metadata& any_neg = logicalOr(neg_frame, pool);
+                        registerNanCondition(logicalAnd(sing, any_neg, pool), NanReason::SingularMatrix, stack);
+                    }
+                }
                 const Metadata* exp_sum;
                 {
                     auto ef = stack.frame();
@@ -498,13 +517,33 @@ const Metadata& matrixPow(const Metadata& base, const Metadata& exp, NodeStack& 
     const Metadata& zero = Integer::getStaticMemoisedPositive(0);
     const Metadata& one = Integer::getStaticMemoisedPositive(1);
 
-    if(&exp == &zero) return MATRIXIDENTITY;
+    if(&exp == &zero){
+        registerNanCondition(predMatrixSingular(base, stack, pool), NanReason::SingularMatrix, stack);
+        return MATRIXIDENTITY;
+    }
     if(&exp == &one) return base;
     if(&base == &MATRIXIDENTITY) return MATRIXIDENTITY;
-    if(&base == &MATRIXZERO) return MATRIXZERO;
+    if(&base == &MATRIXZERO){
+        if(exp.type == TypeIntNativeNeg || exp.type == TypeRatNativeNeg ||
+           (exp.type == TypeIntBig && mpz_sgn(&BigIntegerNode::downcast(exp).payload) < 0) ||
+           (exp.type == TypeRatBig && mpq_sgn(&BigRationalNode::downcast(exp).payload) < 0)){
+            registerNanCondition(TRUE, NanReason::SingularMatrix, stack);
+            return Binary::memoiseBinary<TypeMatrixPower>(base, exp, pool);
+        }
+        registerNanCondition(predIsNonPositive(exp, stack, pool), NanReason::ZeroToNonPositivePower, stack);
+        return MATRIXZERO;
+    }
 
     if(base.type == TypeMatrixPower){
         const BinaryNode& bp = BinaryNode::downcast(base);
+        const Metadata& sing = predMatrixSingular(*bp.lhs, stack, pool);
+        if(&sing != &FALSE){
+            const Metadata& a_le = predIsNonPositive(*bp.rhs, stack, pool);
+            const Metadata& b_le = predIsNonPositive(exp, stack, pool);
+            const Metadata& any_le = logicalOr(a_le, b_le, pool);
+            if(&any_le != &FALSE)
+                registerNanCondition(logicalAnd(sing, any_le, pool), NanReason::SingularMatrix, stack);
+        }
         return matrixPow(*bp.lhs, scalarMul(*bp.rhs, exp, stack, pool), stack, pool);
     }
     if(base.type == TypeMatrixScalarMul){

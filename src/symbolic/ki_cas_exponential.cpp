@@ -2,6 +2,7 @@
 
 #include "ki_cas_big_num_wrapper.h"
 #include "ki_cas_integer_factor.h"
+#include "ki_cas_nan_conditions.h"
 #include "ki_cas_node_binary.h"
 #include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
@@ -132,8 +133,17 @@ const Metadata& scalarExp(const Metadata& arg, NodeStack& stack, NodePool& pool)
 
 const Metadata& scalarLn(const Metadata& arg, NodeStack& stack, NodePool& pool) {
     switch(arg.type){
-        case TypeFloat:
-            return Float::memoiseFloat(std::log(FloatNode::downcast(arg).payload), pool);
+        case TypeFloat: {
+            const FloatingPoint v = FloatNode::downcast(arg).payload;
+            if(v <= static_cast<FloatingPoint>(0.0))
+                registerNanCondition(TRUE, NanReason::NonPositiveLogarithm, stack);
+            return Float::memoiseFloat(std::log(v), pool);
+        }
+        case TypeZero:
+        case TypeIntNativeNeg:
+        case TypeRatNativeNeg:
+            registerNanCondition(TRUE, NanReason::NonPositiveLogarithm, stack);
+            break;
         case TypeLiteralE:
             return Integer::getStaticMemoisedPositive(1);
         case TypeIntNativePos:
@@ -141,6 +151,7 @@ const Metadata& scalarLn(const Metadata& arg, NodeStack& stack, NodePool& pool) 
         case TypeIntBig: {
             const __mpz_struct& z = BigIntegerNode::downcast(arg).payload;
             if(mpz_sgn(&z) > 0) return naturalLogMpz(&z, stack, pool);
+            registerNanCondition(TRUE, NanReason::NonPositiveLogarithm, stack);
             break;
         }
         case TypeRatNativePos: {
@@ -161,6 +172,7 @@ const Metadata& scalarLn(const Metadata& arg, NodeStack& stack, NodePool& pool) 
                     naturalLogMpz(&q._mp_den, stack, pool),
                     stack, pool);
             }
+            registerNanCondition(TRUE, NanReason::NonPositiveLogarithm, stack);
             break;
         }
         case TypeScalarPower: {

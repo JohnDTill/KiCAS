@@ -74,6 +74,8 @@ set(SRC_FILES
     ${INC}/symbolic/ki_cas_integer_functions.h
     ${SRC}/symbolic/ki_cas_matrix_algebra.cpp
     ${INC}/symbolic/ki_cas_matrix_algebra.h
+    ${SRC}/symbolic/ki_cas_nan_conditions.cpp
+    ${INC}/symbolic/ki_cas_nan_conditions.h
     ${SRC}/symbolic/ki_cas_polynomial_flint.cpp
     ${INC}/symbolic/ki_cas_polynomial_flint.h
     ${SRC}/symbolic/ki_cas_scalar_algebra.cpp
@@ -177,6 +179,7 @@ if(PROJECT_IS_TOP_LEVEL)
         test/unittest/test_integer_functions.cpp
         test/unittest/test_matrix_algebra.cpp
         test/unittest/test_calculus.cpp
+        test/unittest/test_nan_conditions.cpp
     )
     target_compile_definitions(Tests PRIVATE TEST_BUILD)
     if(CONFIRM_32BIT)

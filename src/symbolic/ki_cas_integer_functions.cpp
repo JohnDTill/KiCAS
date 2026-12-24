@@ -1,6 +1,7 @@
 #include "ki_cas_integer_functions.h"
 
 #include "ki_cas_big_num_wrapper.h"
+#include "ki_cas_nan_conditions.h"
 #include "ki_cas_native_integer.h"
 #include "ki_cas_node_binary.h"
 #include "ki_cas_node_floats.h"
@@ -357,6 +358,18 @@ const Metadata& scalarMod(const Metadata& lhs, const Metadata& rhs, NodePool& po
     }
 
     return Binary::memoiseBinary<TypeMod>(lhs, rhs, pool);
+}
+
+const Metadata& scalarMod(const Metadata& lhs, const Metadata& rhs, NodeStack& stack, NodePool& pool) {
+    const Metadata& zero = Integer::getStaticMemoisedPositive(0);
+    if(rhs.type == TypeFloat && FloatNode::downcast(rhs).payload == 0.0){
+        registerNanCondition(TRUE, NanReason::ModuloByZero, stack);
+    }else if(&rhs == &zero){
+        registerNanCondition(TRUE, NanReason::ModuloByZero, stack);
+    }else if(&lhs == &zero || &lhs == &rhs){
+        registerNanCondition(predIsZero(rhs, stack, pool), NanReason::ModuloByZero, stack);
+    }
+    return scalarMod(lhs, rhs, pool);
 }
 
 }  // namespace Node
