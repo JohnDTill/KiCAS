@@ -4,6 +4,7 @@
 #include "ki_cas_integer_functions.h"
 #include "ki_cas_matrix_algebra.h"
 #include "ki_cas_node_binary.h"
+#include "ki_cas_node_floats.h"
 #include "ki_cas_node_integers.h"
 #include "ki_cas_node_matrix.h"
 #include "ki_cas_node_nary.h"
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -49,10 +51,15 @@ inline bool isLeafNode(Type type) noexcept {
     }
 }
 
+inline bool isNegOne(const Metadata& n) noexcept {
+    if(&n == &Integer::getStaticMemoisedNegative(1).metadata) return true;
+    return n.type == TypeFloat && FloatNode::downcast(n).payload == -1.0;
+}
+
 struct SmallPtrSet {
     std::array<const Metadata*, 24> inline_buf;
     size_t count = 0;
-    std::unordered_set<const Metadata*> overflow;
+    std::unique_ptr<std::unordered_set<const Metadata*>> overflow;
 
     /// Return true iff `p` was newly inserted.
     bool insert(const Metadata* p) {
@@ -62,28 +69,33 @@ struct SmallPtrSet {
             inline_buf[count++] = p;
             return true;
         }
-        return overflow.insert(p).second;
+        if(!overflow) overflow = std::make_unique<std::unordered_set<const Metadata*>>();
+        return overflow->insert(p).second;
     }
 };
 
 struct SmallPtrMap {
     std::array<std::pair<const Metadata*, const Metadata*>, 24> inline_buf;
     size_t count = 0;
-    std::unordered_map<const Metadata*, const Metadata*> overflow;
+    std::unique_ptr<std::unordered_map<const Metadata*, const Metadata*>> overflow;
 
     const Metadata* find(const Metadata* k) const {
         for(size_t i = 0; i < count; ++i)
             if(inline_buf[i].first == k) return inline_buf[i].second;
-        if(!overflow.empty()){
-            const auto it = overflow.find(k);
-            if(it != overflow.end()) return it->second;
+        if(overflow){
+            const auto it = overflow->find(k);
+            if(it != overflow->end()) return it->second;
         }
         return nullptr;
     }
 
     void insert(const Metadata* k, const Metadata* v) {
-        if(count < inline_buf.size()) inline_buf[count++] = {k, v};
-        else overflow.emplace(k, v);
+        if(count < inline_buf.size()){
+            inline_buf[count++] = {k, v};
+        }else{
+            if(!overflow) overflow = std::make_unique<std::unordered_map<const Metadata*, const Metadata*>>();
+            overflow->emplace(k, v);
+        }
     }
 };
 
@@ -263,8 +275,25 @@ const Metadata& replaceImpl(
         case TypeDeriv: {
             const BinaryNode& b = BinaryNode::downcast(expr);
             const Metadata& nl = replaceImpl(*b.lhs, target, replacement, memo, stack, pool);
-            const Metadata& nr = replaceImpl(*b.rhs, target, replacement, memo, stack, pool);
-            if(&nl != b.lhs || &nr != b.rhs) res = &scalarDerive(nl, nr, stack, pool);
+            if(b.rhs->type == TypeDerivWrt){
+                const NaryNode& w = NaryNode::downcast(*b.rhs);
+                bool wrt_changed = false;
+                auto wf = stack.frame();
+                for(const Metadata* v : w.kids()){
+                    const Metadata& nv = replaceImpl(*v, target, replacement, memo, stack, pool);
+                    if(&nv != v) wrt_changed = true;
+                    wf.push(nv);
+                }
+                if(&nl != b.lhs || wrt_changed){
+                    const Metadata* cur = &nl;
+                    for(const Metadata* v : wf.span())
+                        cur = &scalarDerive(*cur, *v, stack, pool);
+                    res = cur;
+                }
+            }else{
+                const Metadata& nr = replaceImpl(*b.rhs, target, replacement, memo, stack, pool);
+                if(&nl != b.lhs || &nr != b.rhs) res = &scalarDerive(nl, nr, stack, pool);
+            }
             break;
         }
         case TypeIntegral: {
@@ -466,9 +495,10 @@ bool matchLinearIn(
 }
 
 /// Return true if `expr` contains any unevaluated `TypeIntegral` node with integration variable `wrt`.
-bool containsUnevaluatedIntegral(const Metadata& expr, const Metadata& wrt) {
+bool containsUnevaluatedIntegralImpl(const Metadata& expr, const Metadata& wrt, SmallPtrSet& visited) {
     if(isLeafNode(expr.type)) return false;
     if(expr.type == TypeIntegral && BinaryNode::downcast(expr).rhs == &wrt) return true;
+    if(!visited.insert(&expr)) return false;
     switch(expr.type){
         case TypeCos:
         case TypeArccos:
@@ -482,7 +512,7 @@ bool containsUnevaluatedIntegral(const Metadata& expr, const Metadata& wrt) {
         case TypeMatrixPsuedoInverse:
         case TypeMatrixDet:
         case TypeMatrixTrace:
-            return containsUnevaluatedIntegral(UnaryNode::getChild(expr), wrt);
+            return containsUnevaluatedIntegralImpl(UnaryNode::getChild(expr), wrt, visited);
         case TypeScalarPower:
         case TypeScalarFrac:
         case TypeDeriv:
@@ -492,7 +522,8 @@ bool containsUnevaluatedIntegral(const Metadata& expr, const Metadata& wrt) {
         case TypeMatrixPower:
         case TypeMatrixScalarMul: {
             const BinaryNode& b = BinaryNode::downcast(expr);
-            return containsUnevaluatedIntegral(*b.lhs, wrt) || containsUnevaluatedIntegral(*b.rhs, wrt);
+            return containsUnevaluatedIntegralImpl(*b.lhs, wrt, visited) ||
+                   containsUnevaluatedIntegralImpl(*b.rhs, wrt, visited);
         }
         case TypeScalarAdd:
         case TypeScalarMul:
@@ -500,72 +531,33 @@ bool containsUnevaluatedIntegral(const Metadata& expr, const Metadata& wrt) {
         case TypeMatrixAdd:
         case TypeMatrixMul:
             for(const Metadata* kid : NaryNode::downcast(expr).kids())
-                if(containsUnevaluatedIntegral(*kid, wrt)) return true;
+                if(containsUnevaluatedIntegralImpl(*kid, wrt, visited)) return true;
             return false;
         case TypeMatrix:
             for(const Metadata* e : MatrixNode::downcast(expr).entries())
-                if(containsUnevaluatedIntegral(*e, wrt)) return true;
+                if(containsUnevaluatedIntegralImpl(*e, wrt, visited)) return true;
             return false;
         default:
             return false;
     }
 }
 
-}  // namespace
-
-const Metadata& createFunction(
-    std::string_view name, std::span<const Metadata* const> args, NodeStack& stack, NodePool& pool) {
-    const Metadata& name_sym = Symbol::createSymbol(name, pool);
-    auto frame = stack.frame();
-    frame.push(name_sym);
-    for(const Metadata* a : args) frame.push(*a);
-    return Nary::memoiseNaryOrdered<TypeScalarFunc>(frame.span(), pool);
-}
-
-bool scalarDependsOn(const Metadata& expr, const Metadata& var) {
-    if(&expr == &var) return true;
+bool containsUnevaluatedIntegral(const Metadata& expr, const Metadata& wrt) {
     if(isLeafNode(expr.type)) return false;
     SmallPtrSet visited;
-    return dependsOnImpl(expr, var, visited);
+    return containsUnevaluatedIntegralImpl(expr, wrt, visited);
 }
 
-const Metadata& scalarReplace(
-    const Metadata& expr, const Metadata& target, const Metadata& replacement,
-    NodeStack& stack, NodePool& pool) {
-    if(&target == &replacement) return expr;
-    SmallPtrMap memo;
-    return replaceImpl(expr, target, replacement, memo, stack, pool);
-}
+const Metadata& deriveImpl(
+    const Metadata& expr, const Metadata& wrt, SmallPtrMap& memo, NodeStack& stack, NodePool& pool);
 
-const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStack& stack, NodePool& pool) {
+const Metadata& deriveCompute(
+    const Metadata& expr, const Metadata& wrt, SmallPtrMap& memo, NodeStack& stack, NodePool& pool) {
     const Metadata& zero = Integer::getStaticMemoisedPositive(0);
     const Metadata& one = Integer::getStaticMemoisedPositive(1);
     const Metadata& two = Integer::getStaticMemoisedPositive(2);
 
-    if(&expr == &wrt) return one;
-
     switch(expr.type){
-        case TypeZero:
-        case TypeIntNativePos:
-        case TypeIntNativeNeg:
-        case TypeIntBig:
-        case TypeRatNativePos:
-        case TypeRatNativeNeg:
-        case TypeRatBig:
-        case TypeFloat:
-        case TypeLiteralFalse:
-        case TypeLiteralTrue:
-        case TypeLiteralPi:
-        case TypeLiteralE:
-            return zero;
-
-        case TypeLiteralMatrixZero:
-        case TypeLiteralMatrixIdentity:
-            return MATRIXZERO;
-
-        case TypeSymbol:
-            return zero;  // &expr == &wrt already handled above
-
         case TypeScalarFunc:
             return funcDependsOn(expr, wrt)
                 ? Binary::memoiseBinary<TypeDeriv>(expr, wrt, pool).metadata
@@ -573,7 +565,7 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
 
         case TypeDeriv: {
             const BinaryNode& d = BinaryNode::downcast(expr);
-            if(d.lhs->type == TypeScalarFunc && !funcDependsOn(*d.lhs, wrt))
+            if(d.lhs->type == TypeScalarFunc ? !funcDependsOn(*d.lhs, wrt) : !scalarDependsOn(*d.lhs, wrt))
                 return zero;
             // Combine differentiation variables into a canonical sorted multiset `TypeDerivWrt`
             // (Schwarz's theorem for mixed partial derivatives: ∂²f/∂x∂y == ∂²f/∂y∂x, and supports ∂²f/∂x²).
@@ -597,14 +589,14 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
             const BinaryNode& integ = BinaryNode::downcast(expr);
             if(integ.rhs == &wrt) return *integ.lhs;
             if(!scalarDependsOn(*integ.lhs, wrt)) return zero;
-            return scalarIntegrate(scalarDerive(*integ.lhs, wrt, stack, pool), *integ.rhs, stack, pool);
+            return scalarIntegrate(deriveImpl(*integ.lhs, wrt, memo, stack, pool), *integ.rhs, stack, pool);
         }
 
         case TypeScalarAdd: {
             const NaryNode& add = NaryNode::downcast(expr);
             auto sum_frame = stack.frame();
             for(const Metadata* term : add.kids()){
-                const Metadata& dt = scalarDerive(*term, wrt, stack, pool);
+                const Metadata& dt = deriveImpl(*term, wrt, memo, stack, pool);
                 if(&dt != &zero) sum_frame.push(dt);
             }
             if(sum_frame.size() == 0) return zero;
@@ -616,10 +608,12 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
             const NaryNode& mul = NaryNode::downcast(expr);
             auto sum_frame = stack.frame();
             for(size_t i = 0; i < mul.nargs; ++i){
-                const Metadata& df = scalarDerive(*mul.args[i], wrt, stack, pool);
+                const Metadata& df = deriveImpl(*mul.args[i], wrt, memo, stack, pool);
                 if(&df == &zero) continue;
                 const Metadata* prod;
-                {
+                if(mul.nargs == 2){
+                    prod = &scalarMul(df, *mul.args[1 - i], stack, pool);
+                }else{
                     auto prod_frame = stack.frame();
                     prod_frame.push(df);
                     for(size_t j = 0; j < mul.nargs; ++j)
@@ -635,8 +629,8 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
         case TypeScalarFrac: {
             // Quotient rule: (u / v)' = (u'v - uv') / v²
             const BinaryNode& f = BinaryNode::downcast(expr);
-            const Metadata& du = scalarDerive(*f.lhs, wrt, stack, pool);
-            const Metadata& dv = scalarDerive(*f.rhs, wrt, stack, pool);
+            const Metadata& du = deriveImpl(*f.lhs, wrt, memo, stack, pool);
+            const Metadata& dv = deriveImpl(*f.rhs, wrt, memo, stack, pool);
             if(&du == &zero && &dv == &zero) return zero;
             if(&dv == &zero) return scalarDiv(du, *f.rhs, stack, pool);
             const Metadata& num = scalarSub(
@@ -652,17 +646,19 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
             const Metadata& exp = *p.rhs;
 
             if(&base == &E){
-                const Metadata& de = scalarDerive(exp, wrt, stack, pool);
-                return (&de == &zero) ? zero : scalarMul(de, expr, stack, pool);
+                const Metadata& de = deriveImpl(exp, wrt, memo, stack, pool);
+                if(&de == &zero) return zero;
+                return (&de == &one) ? expr : scalarMul(de, expr, stack, pool);
             }
 
-            const Metadata& db = scalarDerive(base, wrt, stack, pool);
-            const Metadata& de = scalarDerive(exp, wrt, stack, pool);
+            const Metadata& db = deriveImpl(base, wrt, memo, stack, pool);
+            const Metadata& de = deriveImpl(exp, wrt, memo, stack, pool);
             if(&db == &zero && &de == &zero) return zero;
 
             if(&de == &zero){
                 // Power rule: (f^c)' = c * f^(c - 1) * f'
                 const Metadata& f_pow = scalarPow(base, scalarSub(exp, one, stack, pool), stack, pool);
+                if(&db == &one) return scalarMul(exp, f_pow, stack, pool);
                 auto prod = stack.frame();
                 prod.push(exp);
                 prod.push(f_pow);
@@ -672,36 +668,48 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
 
             if(&db == &zero){
                 // Exponential rule: (c^g)' = c^g * g' * ln(c)
+                const Metadata& ln_b = scalarLn(base, stack, pool);
+                if(&de == &one) return scalarMul(expr, ln_b, stack, pool);
                 auto prod = stack.frame();
                 prod.push(expr);
                 prod.push(de);
-                prod.push(scalarLn(base, stack, pool));
+                prod.push(ln_b);
                 return scalarMul(prod, stack, pool);
             }
 
             // General functional power rule: (f^g)' = f^(g-1)*g*f' + f^g*g'*ln(f)
             const Metadata* base_term;
             {
-                auto pf = stack.frame();
-                pf.push(exp);
-                pf.push(scalarPow(base, scalarSub(exp, one, stack, pool), stack, pool));
-                pf.push(db);
-                base_term = &scalarMul(pf, stack, pool);
+                const Metadata& f_pow = scalarPow(base, scalarSub(exp, one, stack, pool), stack, pool);
+                if(&db == &one){
+                    base_term = &scalarMul(exp, f_pow, stack, pool);
+                }else{
+                    auto pf = stack.frame();
+                    pf.push(exp);
+                    pf.push(f_pow);
+                    pf.push(db);
+                    base_term = &scalarMul(pf, stack, pool);
+                }
             }
             const Metadata* exp_term;
             {
-                auto pf = stack.frame();
-                pf.push(expr);
-                pf.push(de);
-                pf.push(scalarLn(base, stack, pool));
-                exp_term = &scalarMul(pf, stack, pool);
+                const Metadata& ln_b = scalarLn(base, stack, pool);
+                if(&de == &one){
+                    exp_term = &scalarMul(expr, ln_b, stack, pool);
+                }else{
+                    auto pf = stack.frame();
+                    pf.push(expr);
+                    pf.push(de);
+                    pf.push(ln_b);
+                    exp_term = &scalarMul(pf, stack, pool);
+                }
             }
             return scalarAdd(*base_term, *exp_term, stack, pool);
         }
 
         case TypeCos: {
             const Metadata& u = UnaryNode::getChild(expr);
-            const Metadata& du = scalarDerive(u, wrt, stack, pool);
+            const Metadata& du = deriveImpl(u, wrt, memo, stack, pool);
             if(&du == &zero) return zero;
             return scalarMul(du, scalarNeg(scalarSin(u, stack, pool), stack, pool), stack, pool);
         }
@@ -709,7 +717,7 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
         case TypeArccos: {
             // d/dx arccos(u) = -u' / √(1 - u²)
             const Metadata& u = UnaryNode::getChild(expr);
-            const Metadata& du = scalarDerive(u, wrt, stack, pool);
+            const Metadata& du = deriveImpl(u, wrt, memo, stack, pool);
             if(&du == &zero) return zero;
             const Metadata& denom = scalarSqrt(scalarSub(one, scalarPow(u, two, stack, pool), stack, pool), stack, pool);
             return scalarDiv(scalarNeg(du, stack, pool), denom, stack, pool);
@@ -718,7 +726,7 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
         case TypeArctan: {
             // d/dx arctan(u) = u' / (1 + u²)
             const Metadata& u = UnaryNode::getChild(expr);
-            const Metadata& du = scalarDerive(u, wrt, stack, pool);
+            const Metadata& du = deriveImpl(u, wrt, memo, stack, pool);
             if(&du == &zero) return zero;
             const Metadata& denom = scalarAdd(one, scalarPow(u, two, stack, pool), stack, pool);
             return scalarDiv(du, denom, stack, pool);
@@ -727,7 +735,7 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
         case TypeLn: {
             // d/dx ln(u) = u' / u
             const Metadata& u = UnaryNode::getChild(expr);
-            const Metadata& du = scalarDerive(u, wrt, stack, pool);
+            const Metadata& du = deriveImpl(u, wrt, memo, stack, pool);
             if(&du == &zero) return zero;
             return scalarDiv(du, u, stack, pool);
         }
@@ -740,7 +748,7 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
             const MatrixNode& m = MatrixNode::downcast(expr);
             auto ef = stack.frame();
             for(const Metadata* e : m.entries())
-                ef.push(scalarDerive(*e, wrt, stack, pool));
+                ef.push(deriveImpl(*e, wrt, memo, stack, pool));
             return createMatrix(m.rows, m.cols, ef.span(), pool);
         }
 
@@ -748,7 +756,7 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
             const NaryNode& add = NaryNode::downcast(expr);
             auto sf = stack.frame();
             for(const Metadata* term : add.kids()){
-                const Metadata& dt = scalarDerive(*term, wrt, stack, pool);
+                const Metadata& dt = deriveImpl(*term, wrt, memo, stack, pool);
                 if(&dt != &zero && &dt != &MATRIXZERO) sf.push(dt);
             }
             return (sf.size() == 0) ? MATRIXZERO : matrixAdd(sf, stack, pool);
@@ -759,7 +767,7 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
             const NaryNode& mul = NaryNode::downcast(expr);
             auto sf = stack.frame();
             for(size_t i = 0; i < mul.nargs; ++i){
-                const Metadata& df = scalarDerive(*mul.args[i], wrt, stack, pool);
+                const Metadata& df = deriveImpl(*mul.args[i], wrt, memo, stack, pool);
                 if(&df == &zero || &df == &MATRIXZERO) continue;
                 const Metadata* prod;
                 {
@@ -775,20 +783,20 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
 
         case TypeMatrixScalarMul: {
             const BinaryNode& sm = BinaryNode::downcast(expr);
-            const Metadata& dc = scalarDerive(*sm.lhs, wrt, stack, pool);
-            const Metadata& dm = scalarDerive(*sm.rhs, wrt, stack, pool);
+            const Metadata& dc = deriveImpl(*sm.lhs, wrt, memo, stack, pool);
+            const Metadata& dm = deriveImpl(*sm.rhs, wrt, memo, stack, pool);
             const Metadata& t1 = (&dc == &zero) ? MATRIXZERO : matrixScalarMul(dc, *sm.rhs, stack, pool);
             const Metadata& t2 = (&dm == &zero || &dm == &MATRIXZERO) ? MATRIXZERO : matrixScalarMul(*sm.lhs, dm, stack, pool);
             return matrixAdd(t1, t2, stack, pool);
         }
 
         case TypeMatrixTranspose: {
-            const Metadata& dm = scalarDerive(UnaryNode::getChild(expr), wrt, stack, pool);
+            const Metadata& dm = deriveImpl(UnaryNode::getChild(expr), wrt, memo, stack, pool);
             return (&dm == &zero || &dm == &MATRIXZERO) ? MATRIXZERO : matrixTranspose(dm, stack, pool);
         }
 
         case TypeMatrixTrace: {
-            const Metadata& dm = scalarDerive(UnaryNode::getChild(expr), wrt, stack, pool);
+            const Metadata& dm = deriveImpl(UnaryNode::getChild(expr), wrt, memo, stack, pool);
             return (&dm == &zero || &dm == &MATRIXZERO) ? zero : matrixTrace(dm, stack, pool);
         }
 
@@ -797,7 +805,7 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
             if(!scalarDependsOn(expr, wrt)) return MATRIXZERO;
             // d/dx (A(x)⁻¹) = -A⁻¹ * A' * A⁻¹
             if(mp.rhs == &Integer::getStaticMemoisedNegative(1).metadata){
-                const Metadata& da = scalarDerive(*mp.lhs, wrt, stack, pool);
+                const Metadata& da = deriveImpl(*mp.lhs, wrt, memo, stack, pool);
                 if(&da == &zero || &da == &MATRIXZERO) return MATRIXZERO;
                 const Metadata* factors[3] = {&expr, &da, &expr};
                 return matrixNeg(matrixMul(std::span<const Metadata* const>(factors, 3), stack, pool), stack, pool);
@@ -806,7 +814,7 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
             if(mp.rhs->type == TypeIntNativePos && !scalarDependsOn(*mp.rhs, wrt)){
                 const uint64_t n = NativeIntegerNode::downcast(*mp.rhs).payload;
                 if(n <= 16ULL){
-                    const Metadata& da = scalarDerive(*mp.lhs, wrt, stack, pool);
+                    const Metadata& da = deriveImpl(*mp.lhs, wrt, memo, stack, pool);
                     if(&da == &zero || &da == &MATRIXZERO) return MATRIXZERO;
                     auto sf = stack.frame();
                     for(uint64_t k = 0; k < n; ++k){
@@ -838,10 +846,60 @@ const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStac
     return Binary::memoiseBinary<TypeDeriv>(expr, wrt, pool);
 }
 
+const Metadata& deriveImpl(
+    const Metadata& expr, const Metadata& wrt, SmallPtrMap& memo, NodeStack& stack, NodePool& pool) {
+    if(&expr == &wrt) return Integer::getStaticMemoisedPositive(1);
+    if(isLeafNode(expr.type)){
+        if(expr.type == TypeLiteralMatrixZero || expr.type == TypeLiteralMatrixIdentity)
+            return MATRIXZERO;
+        return Integer::getStaticMemoisedPositive(0);
+    }
+    if(const Metadata* hit = memo.find(&expr)) return *hit;
+    const Metadata& res = deriveCompute(expr, wrt, memo, stack, pool);
+    memo.insert(&expr, &res);
+    return res;
+}
+
+}  // namespace
+
+const Metadata& createFunction(
+    std::string_view name, std::span<const Metadata* const> args, NodeStack& stack, NodePool& pool) {
+    const Metadata& name_sym = Symbol::createSymbol(name, pool);
+    auto frame = stack.frame();
+    frame.push(name_sym);
+    for(const Metadata* a : args) frame.push(*a);
+    return Nary::memoiseNaryOrdered<TypeScalarFunc>(frame.span(), pool);
+}
+
+bool scalarDependsOn(const Metadata& expr, const Metadata& var) {
+    if(&expr == &var) return true;
+    if(isLeafNode(expr.type)) return false;
+    SmallPtrSet visited;
+    return dependsOnImpl(expr, var, visited);
+}
+
+const Metadata& scalarReplace(
+    const Metadata& expr, const Metadata& target, const Metadata& replacement,
+    NodeStack& stack, NodePool& pool) {
+    if(&target == &replacement) return expr;
+    SmallPtrMap memo;
+    return replaceImpl(expr, target, replacement, memo, stack, pool);
+}
+
+const Metadata& scalarDerive(const Metadata& expr, const Metadata& wrt, NodeStack& stack, NodePool& pool) {
+    if(&expr == &wrt) return Integer::getStaticMemoisedPositive(1);
+    if(isLeafNode(expr.type)){
+        if(expr.type == TypeLiteralMatrixZero || expr.type == TypeLiteralMatrixIdentity)
+            return MATRIXZERO;
+        return Integer::getStaticMemoisedPositive(0);
+    }
+    SmallPtrMap memo;
+    return deriveImpl(expr, wrt, memo, stack, pool);
+}
+
 const Metadata& scalarIntegrate(const Metadata& expr, const Metadata& wrt, NodeStack& stack, NodePool& pool) {
     const Metadata& zero = Integer::getStaticMemoisedPositive(0);
     const Metadata& one = Integer::getStaticMemoisedPositive(1);
-    const Metadata& neg_one = Integer::getStaticMemoisedNegative(1);
     const Metadata& two = Integer::getStaticMemoisedPositive(2);
     const Metadata& half = Rational::getStaticMemoisedPositive(1, 2);
 
@@ -854,9 +912,28 @@ const Metadata& scalarIntegrate(const Metadata& expr, const Metadata& wrt, NodeS
             return scalarMul(half, scalarPow(wrt, two, stack, pool), stack, pool);
 
         case TypeDeriv: {
-            // Fundamental Theorem of Calculus: ∫ (df/dx) dx = f
+            // Fundamental Theorem of Calculus: ∫ (df/dx) dx = f; ∫ (∂^k f / ∂x ∂...) dx = ∂^(k-1) f / ∂...
             const BinaryNode& d = BinaryNode::downcast(expr);
             if(d.rhs == &wrt) return *d.lhs;
+            if(d.rhs->type == TypeDerivWrt){
+                const NaryNode& w = NaryNode::downcast(*d.rhs);
+                size_t match_idx = w.nargs;
+                for(size_t i = 0; i < w.nargs; ++i){
+                    if(w.args[i] == &wrt){
+                        match_idx = i;
+                        break;
+                    }
+                }
+                if(match_idx < w.nargs){
+                    if(w.nargs == 2)
+                        return Binary::memoiseBinary<TypeDeriv>(*d.lhs, *w.args[1 - match_idx], pool);
+                    auto wf = stack.frame();
+                    for(size_t i = 0; i < w.nargs; ++i)
+                        if(i != match_idx) wf.push(*w.args[i]);
+                    const Metadata& new_wrt = Nary::memoiseNaryOrdered<TypeDerivWrt>(wf.span(), pool);
+                    return Binary::memoiseBinary<TypeDeriv>(*d.lhs, new_wrt, pool);
+                }
+            }
             break;
         }
 
@@ -915,26 +992,32 @@ const Metadata& scalarIntegrate(const Metadata& expr, const Metadata& wrt, NodeS
                         scalarLn(*f.rhs, stack, pool),
                         stack, pool);
                 }
-                // ∫ c / (a*x + b)^n dx = c * (a*x + b)^(1 - n) / (a * (1 - n))
+                // ∫ c / (a*x + b)^n dx = c * (a*x + b)^(1 - n) / (a * (1 - n))  (or (c / a) * ln(a*x + b) for n == 1)
                 if(f.rhs->type == TypeScalarPower){
                     const BinaryNode& bp = BinaryNode::downcast(*f.rhs);
                     if(!scalarDependsOn(*bp.rhs, wrt) && matchLinearIn(*bp.lhs, wrt, a, b, stack, pool)){
                         const Metadata& neg_exp = scalarNeg(*bp.rhs, stack, pool);
-                        if(&neg_exp != &neg_one){
-                            const Metadata& new_exp = scalarAdd(neg_exp, one, stack, pool);
-                            return scalarDiv(
-                                scalarMul(*f.lhs, scalarPow(*bp.lhs, new_exp, stack, pool), stack, pool),
-                                scalarMul(*a, new_exp, stack, pool),
+                        if(isNegOne(neg_exp)){
+                            return scalarMul(
+                                scalarDiv(*f.lhs, *a, stack, pool),
+                                scalarLn(*bp.lhs, stack, pool),
                                 stack, pool);
                         }
+                        const Metadata& new_exp = scalarAdd(neg_exp, one, stack, pool);
+                        return scalarDiv(
+                            scalarMul(*f.lhs, scalarPow(*bp.lhs, new_exp, stack, pool), stack, pool),
+                            scalarMul(*a, new_exp, stack, pool),
+                            stack, pool);
                     }
                 }
                 // ∫ c / (1 + x²) dx = c * arctan(x)
                 if(f.rhs->type == TypeScalarAdd &&
+                   NaryNode::downcast(*f.rhs).nargs == 2 &&
                    f.rhs == &scalarAdd(one, scalarPow(wrt, two, stack, pool), stack, pool))
                     return scalarMul(*f.lhs, scalarArctan(wrt, stack, pool), stack, pool);
                 // ∫ c / √(1 - x²) dx = c * arcsin(x)
                 if(f.rhs->type == TypeScalarPower &&
+                   BinaryNode::downcast(*f.rhs).rhs == &half &&
                    f.rhs == &scalarSqrt(scalarSub(one, scalarPow(wrt, two, stack, pool), stack, pool), stack, pool))
                     return scalarMul(*f.lhs, scalarArcsin(wrt, stack, pool), stack, pool);
             }
@@ -970,7 +1053,7 @@ const Metadata& scalarIntegrate(const Metadata& expr, const Metadata& wrt, NodeS
 
             // Power of linear: ∫ (a*x + b)^n dx = (a*x + b)^(n+1) / (a * (n + 1))
             if(base_dep && !exp_dep && matchLinearIn(base, wrt, a, b, stack, pool)){
-                if(&exp == &neg_one)
+                if(isNegOne(exp))
                     return scalarDiv(scalarLn(base, stack, pool), *a, stack, pool);
                 const Metadata& new_exp = scalarAdd(exp, one, stack, pool);
                 return scalarDiv(

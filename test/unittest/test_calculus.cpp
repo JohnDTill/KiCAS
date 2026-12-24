@@ -373,15 +373,31 @@ TEST_CASE("Adversarial Edge Cases, Round-Trips, and Diamond-DAG Stress") {
         REQUIRE(scalarMod(x, _0, pool).type == TypeMod);
         REQUIRE(scalarPow(scalarCos(x, stack, pool), _100, stack, pool).type == TypeScalarPower);
 
-        // 4. Diamond-DAG substitution stress test (2^30 paths, >30 compound nodes spilling SmallPtrMap/SmallPtrSet)
+        // 4. Diamond-DAG substitution & differentiation stress test (2^30 paths, >30 compound nodes spilling SmallPtrMap/SmallPtrSet)
         const Metadata* dag = &x;
         for(int i = 0; i < 30; ++i)
             dag = &scalarAdd(scalarCos(*dag, stack, pool), scalarSin(*dag, stack, pool), stack, pool);
         const Metadata& sub_dag = scalarReplace(*dag, x, y, stack, pool);
         REQUIRE(scalarDependsOn(sub_dag, y));
         REQUIRE(!scalarDependsOn(sub_dag, x));
+        // Without DAG memoisation in scalarDerive, differentiating a 2^30-path DAG w.r.t. y would hang.
+        REQUIRE(scalarDerive(*dag, y, stack, pool) == _0);
 
-        // 5. Derivatives of independent expressions, matrix powers/inverses, and Leibniz integral rule
+        // 5. Higher-order derivatives: substitution, FTC integration, independent non-func derivatives, and Float(-1.0) exponent
+        const Metadata& fxy = createFunction("f", {&x, &y}, stack, pool);
+        const Metadata& d2_fxy = scalarDerive(scalarDerive(fxy, x, stack, pool), y, stack, pool);
+        const Metadata& d2_fxx = scalarDerive(scalarDerive(fxy, x, stack, pool), x, stack, pool);
+        REQUIRE(scalarReplace(d2_fxy, fxy, scalarMul(x, y, stack, pool), stack, pool) == _1);
+        REQUIRE(scalarReplace(d2_fxx, fxy, scalarPow(x, _3, stack, pool), stack, pool) == scalarMul(Integer::memoiseIntPositive(6, pool), x, stack, pool));
+        REQUIRE(scalarIntegrate(d2_fxy, x, stack, pool) == scalarDerive(fxy, y, stack, pool));
+        REQUIRE(scalarIntegrate(d2_fxx, x, stack, pool) == scalarDerive(fxy, x, stack, pool));
+        REQUIRE(scalarDerive(scalarDerive(scalarFactorial(y, pool), y, stack, pool), x, stack, pool) == _0);
+        const Metadata& f_neg1 = Float::memoiseFloat(-1.0, pool);
+        const Metadata& f_pos1 = Float::memoiseFloat(1.0, pool);
+        REQUIRE(scalarIntegrate(scalarPow(x, f_neg1, stack, pool), x, stack, pool) == scalarLn(x, stack, pool));
+        REQUIRE(scalarIntegrate(scalarDiv(_1, scalarPow(x, f_pos1, stack, pool), stack, pool), x, stack, pool) == scalarLn(x, stack, pool));
+
+        // 6. Derivatives of independent expressions, matrix powers/inverses, and Leibniz integral rule
         REQUIRE(scalarDerive(scalarFactorial(y, pool), x, stack, pool) == _0);
         REQUIRE(scalarDerive(scalarBinomial(y, _2, pool), x, stack, pool) == _0);
         REQUIRE(scalarDerive(scalarMod(y, _3, pool), x, stack, pool) == _0);
