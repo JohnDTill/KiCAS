@@ -4,6 +4,7 @@
 #include "ki_cas_node_template.h"
 #include "ki_cas_test_hooks.h"
 #include <span>
+#include <unordered_map>
 
 namespace KiCAS2 {
 
@@ -26,6 +27,10 @@ struct NaryNode {
 
 private:
     friend class Nary;
+    friend const Metadata& importNode(
+        const Metadata& node,
+        NodePool& dst_pool,
+        std::unordered_map<const Metadata*, const Metadata*>& cache);
 
     /// Must be created in memory where the args space is owned.
     NaryNode(uint32_t node_index, Type type, std::span<const Metadata* const> kids) NOEXCEPT_IN_RELEASE;

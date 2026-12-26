@@ -43,7 +43,6 @@ struct Metadata {
     }
 };
 
-#ifndef NDEBUG
 inline constexpr bool isUnary(Type type) noexcept {
     switch(type){
         #include "ki_cas_constexpr_memoised_node_codegen_unary_cases.inc"
@@ -103,7 +102,6 @@ inline constexpr bool isNaryOrdered(Type type) noexcept {
 inline constexpr bool isNaryOrdered(const Metadata& metadata) noexcept {
     return isNaryOrdered(metadata.type);
 }
-#endif
 
 #include "ki_cas_constexpr_memoised_node_codegen_constants_decl.inc"
 
