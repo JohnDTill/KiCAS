@@ -1,6 +1,7 @@
 #ifndef KI_CAS_NODE_STACK_H
 #define KI_CAS_NODE_STACK_H
 
+#include "ki_cas_node_template.h"
 #include "ki_cas_test_hooks.h"
 
 #include <cassert>
@@ -40,6 +41,7 @@ private:
     const Metadata** ptr = inline_buf;
     size_t sz = 0;
     size_t cap = kInlineCap;
+    RationalPolicy rational_policy = RationalPolicy::ArbitraryPrecision;
     const Metadata* inline_buf[kInlineCap];
 
     NanConditionEntry* nan_ptr = inline_nan_buf;
@@ -66,6 +68,22 @@ public:
     const Metadata** data() noexcept { return ptr; }
     const Metadata* const* data() const noexcept { return ptr; }
     size_t size() const noexcept { return sz; }
+
+    RationalPolicy rationalPolicy() const noexcept { return rational_policy; }
+    void setRationalPolicy(RationalPolicy policy) noexcept { rational_policy = policy; }
+
+    class ScopedRationalPolicy {
+        NodeStack& stack;
+        RationalPolicy prev;
+    public:
+        ScopedRationalPolicy(NodeStack& stack, RationalPolicy policy) noexcept
+            : stack(stack), prev(stack.rational_policy) {
+            stack.rational_policy = policy;
+        }
+        ~ScopedRationalPolicy() noexcept { stack.rational_policy = prev; }
+        ScopedRationalPolicy(const ScopedRationalPolicy&) = delete;
+        ScopedRationalPolicy& operator=(const ScopedRationalPolicy&) = delete;
+    };
 
     void reserve(size_t min_cap) {
         if(min_cap > cap) [[unlikely]] grow(min_cap);

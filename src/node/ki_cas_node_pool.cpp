@@ -228,11 +228,18 @@ const Metadata& importNode(
         }
         case TypeMatrix: {
             const auto& mat = MatrixNode::downcast(node);
-            std::vector<const Metadata*> entries;
-            entries.reserve(mat.size());
-            for(const Metadata* entry : mat.entries())
-                entries.push_back(&importNode(*entry, dst_pool, cache));
-            result = &createMatrix(mat.rows, mat.cols, entries, dst_pool);
+            const size_t sz = mat.size();
+            std::array<const Metadata*, 64> small_entries;
+            std::vector<const Metadata*> big_entries;
+            const Metadata** entries = small_entries.data();
+            if(sz > small_entries.size()) [[unlikely]] {
+                big_entries.resize(sz);
+                entries = big_entries.data();
+            }
+            const auto src_entries = mat.entries();
+            for(size_t i = 0; i < sz; ++i)
+                entries[i] = &importNode(*src_entries[i], dst_pool, cache);
+            result = &createMatrix(mat.rows, mat.cols, std::span<const Metadata* const>(entries, sz), dst_pool);
             break;
         }
         default:
@@ -259,42 +266,31 @@ const Metadata& importNode(
                         REGISTER_NODE(dst_pool, created);
                         return created;
                     }).metadata;
-            }else if(isNaryUnordered(node.type)){
+            }else if(isNaryUnordered(node.type) || isNaryOrdered(node.type)){
                 const auto& nary = NaryNode::downcast(node);
-                std::vector<const Metadata*> kids;
-                kids.reserve(nary.nargs);
-                for(const Metadata* kid : nary.kids())
-                    kids.push_back(&importNode(*kid, dst_pool, cache));
+                std::array<const Metadata*, 64> small_kids;
+                std::vector<const Metadata*> big_kids;
+                const Metadata** kids = small_kids.data();
+                if(nary.nargs > small_kids.size()) [[unlikely]] {
+                    big_kids.resize(nary.nargs);
+                    kids = big_kids.data();
+                }
+                const auto src_kids = nary.kids();
+                for(size_t i = 0; i < nary.nargs; ++i)
+                    kids[i] = &importNode(*src_kids[i], dst_pool, cache);
                 const Type type = node.type;
-                std::span<const Metadata* const> kids_span(kids);
-                result = &dst_pool.nary_manager.memoised_unordered.getOrCreate(
-                    NaryNodeKey{type, kids_span},
-                    [&]() -> const NaryNode& {
-                        void* ptr = dst_pool.mem.allocate(
-                            sizeof(NaryNode) + sizeof(const Metadata*) * kids_span.size(),
-                            alignof(NaryNode));
-                        const NaryNode& created = *new (ptr) NaryNode(dst_pool.claimNodeIndex(), type, kids_span);
-                        REGISTER_NODE(dst_pool, created);
-                        return created;
-                    }).metadata;
-            }else if(isNaryOrdered(node.type)){
-                const auto& nary = NaryNode::downcast(node);
-                std::vector<const Metadata*> kids;
-                kids.reserve(nary.nargs);
-                for(const Metadata* kid : nary.kids())
-                    kids.push_back(&importNode(*kid, dst_pool, cache));
-                const Type type = node.type;
-                std::span<const Metadata* const> kids_span(kids);
-                result = &dst_pool.nary_manager.memoised_ordered.getOrCreate(
-                    NaryNodeKey{type, kids_span},
-                    [&]() -> const NaryNode& {
-                        void* ptr = dst_pool.mem.allocate(
-                            sizeof(NaryNode) + sizeof(const Metadata*) * kids_span.size(),
-                            alignof(NaryNode));
-                        const NaryNode& created = *new (ptr) NaryNode(dst_pool.claimNodeIndex(), type, kids_span);
-                        REGISTER_NODE(dst_pool, created);
-                        return created;
-                    }).metadata;
+                std::span<const Metadata* const> kids_span(kids, nary.nargs);
+                auto create = [&]() -> const NaryNode& {
+                    void* ptr = dst_pool.mem.allocate(
+                        sizeof(NaryNode) + sizeof(const Metadata*) * kids_span.size(),
+                        alignof(NaryNode));
+                    const NaryNode& created = *new (ptr) NaryNode(dst_pool.claimNodeIndex(), type, kids_span);
+                    REGISTER_NODE(dst_pool, created);
+                    return created;
+                };
+                result = isNaryUnordered(type)
+                    ? &dst_pool.nary_manager.memoised_unordered.getOrCreate(NaryNodeKey{type, kids_span}, create).metadata
+                    : &dst_pool.nary_manager.memoised_ordered.getOrCreate(NaryNodeKey{type, kids_span}, create).metadata;
             }else{
                 ASSERT(false);
                 result = &node;

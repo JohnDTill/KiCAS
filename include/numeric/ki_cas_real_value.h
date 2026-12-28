@@ -88,6 +88,12 @@ private:
     }
 
     void setZero() noexcept { tag = Tag::Zero; }
+    void clearToZero() noexcept { destroyBig(); setZero(); }
+    void setFloat(FloatingPoint v) noexcept { s.fp = v; tag = Tag::Float; }
+    void setBigIntCopy(const __mpz_struct& z) { mpz_init_set(&s.z, &z); tag = Tag::BigInt; }
+    void setBigRatCopy(const __mpq_struct& q) { mpq_init(&s.q); mpq_set(&s.q, &q); tag = Tag::BigRat; }
+    template<bool Neg> void setFromRat32(Rat32Data r) noexcept { s.r32 = r; tag = Neg ? Tag::Rat32Neg : Tag::Rat32Pos; }
+    template<bool Neg> void setFromRat64(Rat64Data r) noexcept { s.r64 = r; tag = Neg ? Tag::Rat64Neg : Tag::Rat64Pos; }
 
     void normalizeBigIntZero() noexcept {
         if(mpz_sgn(&s.z) == 0){
@@ -143,44 +149,63 @@ private:
     template<bool Neg> void setRatU64Unreduced(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE;
     template<bool Neg> void setRatU64(uint64_t num, uint64_t den) NOEXCEPT_IN_RELEASE;
     template<bool Neg> void setU128NonZero(uint64_t hi, uint64_t lo);
+    template<RationalPolicy Policy>
     void setRatU128(uint64_t hi, uint64_t lo, uint64_t den, bool negative);
     void promoteToBigInt();
     void promoteToBigRat();
     FloatingPoint convertBigToFloatAndClear() noexcept;
     FloatingPoint toFloatAndDestroy() noexcept;
 
-    template<bool RhsNeg> void addU64(uint64_t mag);
-    template<bool RhsNeg> void addRat32(uint32_t num, uint32_t den);
-    template<bool RhsNeg> void addRat64(uint64_t num, uint64_t den);
-    void addBigInt(const __mpz_struct& rhs);
+    template<bool RhsNeg, RationalPolicy Policy> void addU64(uint64_t mag);
+    template<bool RhsNeg, RationalPolicy Policy> void addRat32(uint32_t num, uint32_t den);
+    template<bool RhsNeg, RationalPolicy Policy> void addRat64(uint64_t num, uint64_t den);
+    template<RationalPolicy Policy> void addBigInt(const __mpz_struct& rhs);
     void addBigRat(const __mpq_struct& rhs);
-    void addU64ToBig(uint64_t mag, bool negative);
-    void addRatU64ToBig(uint64_t num, uint64_t den, bool negative);
-    void subBigIntFromRat(const __mpz_struct& rhs);
+    template<RationalPolicy Policy> void addU64ToBig(uint64_t mag, bool negative);
+    template<RationalPolicy Policy> void addRatU64ToBig(uint64_t num, uint64_t den, bool negative);
+    template<RationalPolicy Policy> void subBigIntFromRat(const __mpz_struct& rhs);
 
-    template<bool RhsNeg> void mulU64Mag(uint64_t mag);
-    template<bool RhsNeg> void mulRat32(uint32_t num, uint32_t den);
-    template<bool RhsNeg> void mulRat64(uint64_t num, uint64_t den);
-    void mulBigInt(const __mpz_struct& rhs);
+    template<bool RhsNeg, RationalPolicy Policy> void mulU64Mag(uint64_t mag);
+    template<bool RhsNeg, RationalPolicy Policy> void mulRat32(uint32_t num, uint32_t den);
+    template<bool RhsNeg, RationalPolicy Policy> void mulRat64(uint64_t num, uint64_t den);
+    template<RationalPolicy Policy> void mulBigInt(const __mpz_struct& rhs);
     void mulBigRat(const __mpq_struct& rhs);
-    void mulU64ToBig(uint64_t mag, bool negative);
-    void mulRatU64ToBig(uint64_t num, uint64_t den, bool negative);
+    template<RationalPolicy Policy> void mulU64ToBig(uint64_t mag, bool negative);
+    template<RationalPolicy Policy> void mulRatU64ToBig(uint64_t num, uint64_t den, bool negative);
 
-    template<bool LhsNeg> void addRat32NodeSame(const Node::Metadata& node);
-    template<bool LhsNeg> void addRat32NodeOpp(const Node::Metadata& node);
-    template<bool LhsNeg> void addRat32IntNodeSame(uint64_t mag);
-    template<bool LhsNeg> void addRat32IntNodeOpp(uint64_t mag);
-    template<bool LhsNeg> void addRat64IntNodeSame(uint64_t mag);
-    template<bool LhsNeg> void addRat64IntNodeOpp(uint64_t mag);
-    template<bool LhsNeg> void addRat64NodeSame(const Node::Metadata& node);
-    template<bool LhsNeg> void addRat64NodeOpp(const Node::Metadata& node);
-    template<bool ResNeg, bool RhsNeg> void mulRat32Node(const Node::Metadata& node);
-    template<bool ResNeg, bool RhsNeg> void mulInt32RatNode(const Node::Metadata& node);
+    template<bool Neg> void addInt32Same(uint32_t b);
+    template<bool LhsNeg> void addInt32Opp(uint32_t b);
+    template<bool Neg> void addInt64Same(uint64_t b);
+    template<bool LhsNeg> void addInt64Opp(uint64_t b);
+    void addBigIntDirect(const __mpz_struct& rhs);
+    void addBigRatDirect(const __mpq_struct& rhs);
+    template<bool ResNeg> void mulInt64Pair(uint64_t b);
+    template<bool ResNeg> void mulRat32Pair(Rat32Data b);
+    void mulZeroByFloat(FloatingPoint fp) noexcept;
+    void mulFloatByZero() noexcept;
+    template<bool Neg> void setZeroFromNodeRat(const Node::Metadata& node);
+    template<bool RhsNeg, RationalPolicy Policy> void addInt32RatNode(const Node::Metadata& node);
+    template<bool RhsNeg, RationalPolicy Policy> void addRat64Node(const Node::Metadata& node);
+    template<bool RhsNeg, RationalPolicy Policy> void addRatU64NodeToBig(const Node::Metadata& node);
+    template<bool RhsNeg, RationalPolicy Policy> void mulRat64Node(const Node::Metadata& node);
 
-    void addNodeSlow(const Node::Metadata& node);
-    void mulNodeSlow(const Node::Metadata& node);
+    template<bool LhsNeg, RationalPolicy Policy> void addRat32NodeSame(const Node::Metadata& node);
+    template<bool LhsNeg, RationalPolicy Policy> void addRat32NodeOpp(const Node::Metadata& node);
+    template<bool LhsNeg, RationalPolicy Policy> void addRat32IntNodeSame(uint64_t mag);
+    template<bool LhsNeg, RationalPolicy Policy> void addRat32IntNodeOpp(uint64_t mag);
+    template<bool LhsNeg, RationalPolicy Policy> void addRat64IntNodeSame(uint64_t mag);
+    template<bool LhsNeg, RationalPolicy Policy> void addRat64IntNodeOpp(uint64_t mag);
+    template<bool LhsNeg, RationalPolicy Policy> void addRat64NodeSame(const Node::Metadata& node);
+    template<bool LhsNeg, RationalPolicy Policy> void addRat64NodeOpp(const Node::Metadata& node);
+    template<bool ResNeg, bool RhsNeg, RationalPolicy Policy> void mulRat32Node(const Node::Metadata& node);
+    template<bool ResNeg, bool RhsNeg, RationalPolicy Policy> void mulInt32RatNode(const Node::Metadata& node);
+
+    void addNodeSlow(const Node::Metadata& node, RationalPolicy policy);
+    void mulNodeSlow(const Node::Metadata& node, RationalPolicy policy);
     void addFloatNode(const Node::Metadata& node);
     void mulFloatNode(const Node::Metadata& node);
+    void addToFloat(const RealValue& rhs);
+    void mulToFloat(const RealValue& rhs);
 
 public:
     constexpr RealValue() noexcept = default;
@@ -250,8 +275,10 @@ public:
 
     ~RealValue() noexcept { destroyBig(); }
 
-    static RealValue fromRational(int64_t num, uint64_t den);
-    static RealValue fromNode(const Node::Metadata& node);
+    static RealValue fromRational(int64_t num, uint64_t den,
+                                  RationalPolicy policy = RationalPolicy::ArbitraryPrecision);
+    static RealValue fromNode(const Node::Metadata& node,
+                              RationalPolicy policy = RationalPolicy::ArbitraryPrecision);
 
     Tag getTag() const noexcept { return tag; }
 
@@ -322,12 +349,12 @@ public:
     void reduce() NOEXCEPT_IN_RELEASE;
 
     void negate() noexcept;
-    void invert();
+    void invert(RationalPolicy policy = RationalPolicy::ArbitraryPrecision);
 
-    void add(const RealValue& rhs);
-    void sub(const RealValue& rhs);
-    void mul(const RealValue& rhs);
-    void div(const RealValue& rhs);
+    void add(const RealValue& rhs, RationalPolicy policy = RationalPolicy::ArbitraryPrecision);
+    void sub(const RealValue& rhs, RationalPolicy policy = RationalPolicy::ArbitraryPrecision);
+    void mul(const RealValue& rhs, RationalPolicy policy = RationalPolicy::ArbitraryPrecision);
+    void div(const RealValue& rhs, RationalPolicy policy = RationalPolicy::ArbitraryPrecision);
 
     RealValue& operator+=(const RealValue& rhs) { add(rhs); return *this; }
     RealValue& operator-=(const RealValue& rhs) { sub(rhs); return *this; }
@@ -335,7 +362,7 @@ public:
     RealValue& operator/=(const RealValue& rhs) { div(rhs); return *this; }
 
     /// Single-switch direct node folding (inline Int32 fast path + out-of-line slow path).
-    void addNode(const Node::Metadata& node) {
+    void addNode(const Node::Metadata& node, RationalPolicy policy = RationalPolicy::ArbitraryPrecision) {
         if(tag <= Tag::Int32Neg) [[likely]] {
             const uint32_t dt = static_cast<uint32_t>(node.type) - static_cast<uint32_t>(Node::TypeIntNativePos);
             if(dt <= 1U) [[likely]] {
@@ -358,10 +385,10 @@ public:
                 }
             }
         }
-        addNodeSlow(node);
+        addNodeSlow(node, policy);
     }
 
-    void mulNode(const Node::Metadata& node) {
+    void mulNode(const Node::Metadata& node, RationalPolicy policy = RationalPolicy::ArbitraryPrecision) {
         if(tag <= Tag::Int32Neg) [[likely]] {
             const uint32_t dt = static_cast<uint32_t>(node.type) - static_cast<uint32_t>(Node::TypeIntNativePos);
             if(dt <= 1U) [[likely]] {
@@ -381,11 +408,12 @@ public:
                 }
             }
         }
-        mulNodeSlow(node);
+        mulNodeSlow(node, policy);
     }
 
     /// Canonicalise and memoise into `pool`. Consumes GMP ownership (resets `*this` to 0).
-    const Node::Metadata& memoise(Node::NodePool& pool);
+    const Node::Metadata& memoise(Node::NodePool& pool,
+                                  RationalPolicy policy = RationalPolicy::ArbitraryPrecision);
 };
 
 }  // namespace KiCAS2

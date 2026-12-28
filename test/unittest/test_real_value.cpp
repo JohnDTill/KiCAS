@@ -347,3 +347,95 @@ TEST_CASE("RealValue - Widening Ladder and Arithmetic") {
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }
+
+#include "ki_cas_node_symbol.h"
+#include "ki_cas_scalar_algebra.h"
+
+TEST_CASE("RealValue and scalarAdd RationalPolicy modes") {
+    {
+        NodePool pool;
+        NodeStack stack;
+
+        const Metadata& r1 = Rational::getStaticMemoisedPositive(1, 2);
+        const Metadata& r2 = Rational::getStaticMemoisedPositive(1, 3);
+        const Metadata& r5_6 = Rational::getStaticMemoisedPositive(5, 6);
+
+        // 1. Native rationals stay exact under ArbitraryPrecision & ConvertOnOverflow, convert under ConvertToFloat
+        REQUIRE(&scalarAdd(r1, r2, stack, pool) == &r5_6);
+        {
+            NodeStack::ScopedRationalPolicy guard(stack, RationalPolicy::ConvertOnOverflow);
+            REQUIRE(&scalarAdd(r1, r2, stack, pool) == &r5_6);
+        }
+        {
+            NodeStack::ScopedRationalPolicy guard(stack, RationalPolicy::ConvertToFloat);
+            const Metadata& f5_6 = scalarAdd(r1, r2, stack, pool);
+            REQUIRE(f5_6.type == TypeFloat);
+            REQUIRE(std::abs(FloatNode::downcast(f5_6).payload - (5.0 / 6.0)) < 1e-12);
+        }
+
+        // 2. 64-bit rational overflow: 1/p1 + 1/p2 where p1*p2 > UINT64_MAX
+        const Metadata& p1_inv = Rational::memoiseRationalPositive(NativeRational(1, 4294967311ULL), pool);
+        const Metadata& p2_inv = Rational::memoiseRationalPositive(NativeRational(1, 4294967357ULL), pool);
+        const Metadata& exact_ovf = scalarAdd(p1_inv, p2_inv, stack, pool);
+        REQUIRE(exact_ovf.type == TypeRatBig);
+
+        {
+            NodeStack::ScopedRationalPolicy guard(stack, RationalPolicy::ConvertOnOverflow);
+            const Metadata& float_ovf = scalarAdd(p1_inv, p2_inv, stack, pool);
+            REQUIRE(float_ovf.type == TypeFloat);
+            const double expected_ovf = (1.0 / 4294967311.0) + (1.0 / 4294967357.0);
+            REQUIRE(std::abs(FloatNode::downcast(float_ovf).payload - expected_ovf) < 1e-24);
+        }
+
+        // 3. Integers always widen to BigInt under ALL policies (never convert to Float)
+        const Metadata& big_u64 = Integer::memoiseIntPositive(UINT64_MAX, pool);
+        stack.setRationalPolicy(RationalPolicy::ConvertOnOverflow);
+        const Metadata& int_ovf_coo = scalarAdd(big_u64, big_u64, stack, pool);
+        stack.setRationalPolicy(RationalPolicy::ConvertToFloat);
+        const Metadata& int_ovf_ctf = scalarAdd(big_u64, big_u64, stack, pool);
+        stack.setRationalPolicy(RationalPolicy::ArbitraryPrecision);
+        REQUIRE(int_ovf_coo.type == TypeIntBig);
+        REQUIRE(&int_ovf_coo == &int_ovf_ctf);
+
+        // 4. Rational cancellation back to BigInt stays exact integer under ConvertOnOverflow
+        const uint64_t half_u64_plus1 = (1ULL << 63) + 1ULL;  // not divisible by 3 -> gcd(num, 3) == 1
+        RealValue rv = RealValue::fromNode(
+            Rational::memoiseRationalPositive(NativeRational(half_u64_plus1, 3ULL), pool),
+            RationalPolicy::ConvertOnOverflow);
+        rv.mulNode(Integer::memoiseIntPositive(6ULL, pool), RationalPolicy::ConvertOnOverflow);
+        REQUIRE(rv.getTag() == RealValue::Tag::BigInt);
+        const Metadata& exact_big_int = rv.memoise(pool, RationalPolicy::ConvertOnOverflow);
+        REQUIRE(exact_big_int.type == TypeIntBig);
+
+        // 5. BigInt + native rational under ConvertOnOverflow converts to Float
+        {
+            NodeStack::ScopedRationalPolicy guard(stack, RationalPolicy::ConvertOnOverflow);
+            const Metadata& big_plus_rat = scalarAdd(int_ovf_coo, r1, stack, pool);
+            REQUIRE(big_plus_rat.type == TypeFloat);
+        }
+
+        // 6. N-ary scalarAdd with symbolic variable: (1/p1)*x + (1/p2)*x under ConvertOnOverflow
+        const Metadata& x = Symbol::createSymbol("x", pool);
+        {
+            NodeStack::ScopedRationalPolicy guard(stack, RationalPolicy::ConvertOnOverflow);
+            const Metadata& t1 = scalarMul(p1_inv, x, stack, pool);
+            const Metadata& t2 = scalarMul(p2_inv, x, stack, pool);
+            const Metadata& sym_sum = scalarAdd(t1, t2, stack, pool);
+            REQUIRE(sym_sum.type == TypeScalarMul);
+            REQUIRE(NaryNode::downcast(sym_sum).front().type == TypeFloat);
+        }
+
+        // 7. Symbolic 1/2 + x under ConvertToFloat converts 1/2 to 0.5
+        {
+            NodeStack::ScopedRationalPolicy guard(stack, RationalPolicy::ConvertToFloat);
+            const Metadata& half_plus_x = scalarAdd(r1, x, stack, pool);
+            REQUIRE(half_plus_x.type == TypeScalarAdd);
+            bool saw_float = false;
+            for(const Metadata* kid : NaryNode::downcast(half_plus_x).kids()){
+                if(kid->type == TypeFloat) saw_float = true;
+            }
+            REQUIRE(saw_float);
+        }
+    }
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+}
