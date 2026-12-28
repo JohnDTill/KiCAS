@@ -13,6 +13,7 @@
 #include "ki_cas_test_hooks.h"
 
 #include <limits>
+#include <unordered_map>
 
 #ifndef NDEBUG
 #include <vector>
@@ -76,6 +77,17 @@ public:
 #else
 #define REGISTER_NODE(pool, node)
 #endif
+
+/// Import any node DAG from another NodePool into `dst_pool`, preserving
+/// canonical memoisation and DAG/symbol sharing via `cache`.
+/// Statically memoised nodes are returned in O(1).
+const Metadata& importNode(
+    const Metadata& node,
+    NodePool& dst_pool,
+    std::unordered_map<const Metadata*, const Metadata*>& cache);
+
+/// Convenience overload for importing a single node DAG into `dst_pool`.
+const Metadata& importNode(const Metadata& node, NodePool& dst_pool);
 
 }  // namespace Node
 

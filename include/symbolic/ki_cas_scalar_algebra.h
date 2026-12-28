@@ -30,6 +30,7 @@ inline constexpr bool isNumber(Type type) noexcept {
 }
 
 /// Core elementary scalar algebra operations (canonical sum-of-products + hoisted fraction form).
+/// Rational overflow/conversion behaviour is controlled by `stack.rationalPolicy()`.
 const Metadata& scalarNeg(const Metadata& arg, NodeStack& stack, NodePool& pool);
 const Metadata& scalarAdd(const Metadata& lhs, const Metadata& rhs, NodeStack& stack, NodePool& pool);
 const Metadata& scalarSub(const Metadata& lhs, const Metadata& rhs, NodeStack& stack, NodePool& pool);

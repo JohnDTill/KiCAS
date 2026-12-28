@@ -7,6 +7,13 @@
 
 namespace KiCAS2 {
 
+/// Controls how rational numbers and 64-bit rational overflow are handled in arithmetic.
+enum class RationalPolicy : uint8_t {
+    ArbitraryPrecision = 0,  ///< Exact rationals widen to GMP BigRat (__mpq_struct) on 64-bit overflow.
+    ConvertOnOverflow  = 1,  ///< Native 64-bit rationals stay exact; 64-bit rational overflow converts to Float.
+    ConvertToFloat     = 2,  ///< Rationals convert immediately to FloatingPoint.
+};
+
 namespace Node {
 
 struct NodePool;  // Forward declaration of memory management struct
@@ -43,7 +50,6 @@ struct Metadata {
     }
 };
 
-#ifndef NDEBUG
 inline constexpr bool isUnary(Type type) noexcept {
     switch(type){
         #include "ki_cas_constexpr_memoised_node_codegen_unary_cases.inc"
@@ -103,7 +109,6 @@ inline constexpr bool isNaryOrdered(Type type) noexcept {
 inline constexpr bool isNaryOrdered(const Metadata& metadata) noexcept {
     return isNaryOrdered(metadata.type);
 }
-#endif
 
 #include "ki_cas_constexpr_memoised_node_codegen_constants_decl.inc"
 

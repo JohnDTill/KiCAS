@@ -307,7 +307,7 @@ struct MulFoldInfo {
 
 /// Fold all numeric nodes (exact and float) out of `frame` using `RealValue::mulNode`
 /// while recording which compound factor types are present in a single pass.
-MulFoldInfo foldMulNumbers(NodeStack::Frame& frame) {
+MulFoldInfo foldMulNumbers(NodeStack::Frame& frame, RationalPolicy policy) {
     MulFoldInfo info;
     auto s = frame.span();
     size_t write = 0;
@@ -315,7 +315,7 @@ MulFoldInfo foldMulNumbers(NodeStack::Frame& frame) {
         const Metadata* node = s[i];
         const Type t = node->type;
         if(isNumber(t)){
-            info.coeff.mulNode(*node);
+            info.coeff.mulNode(*node, policy);
         }else{
             if(t == TypeScalarPower){
                 if(isNumericRoot(*node)) info.has_numeric_root = true;
@@ -341,14 +341,14 @@ struct AddFoldInfo {
 
 /// Fold all numeric nodes (exact and float) out of `frame` using `RealValue::addNode`
 /// while recording whether any fraction terms are present.
-AddFoldInfo foldAddNumbers(NodeStack::Frame& frame) {
+AddFoldInfo foldAddNumbers(NodeStack::Frame& frame, RationalPolicy policy) {
     AddFoldInfo info;
     auto s = frame.span();
     size_t write = 0;
     for(size_t i = 0; i < s.size(); ++i){
         const Metadata* node = s[i];
         if(isNumber(node->type)){
-            info.term.addNode(*node);
+            info.term.addNode(*node, policy);
         }else{
             if(node->type == TypeScalarFrac) info.has_frac = true;
             s[write++] = node;
@@ -508,6 +508,7 @@ bool collectLikeBases(
 /// Collect terms sharing a common variable factor in O(n) without sorting.
 /// Returns true if a numeric root was newly produced (requiring a re-pass for cases like √2 + √2 + √8).
 bool collectLikeTerms(NodeStack::Frame& frame, RealValue& literal_term, NodeStack& stack, NodePool& pool) {
+    const RationalPolicy policy = stack.rationalPolicy();
     auto s = frame.span();
     const size_t n = s.size();
     if(n < 2) return false;
@@ -553,21 +554,21 @@ bool collectLikeTerms(NodeStack::Frame& frame, RealValue& literal_term, NodeStac
         RealValue coeff(0);
         for(uint32_t cur = static_cast<uint32_t>(i + 1); cur != 0; cur = links[cur - 1]){
             const size_t idx = cur - 1;
-            coeff.addNode(getCoeff(*frame[idx]));
+            coeff.addNode(getCoeff(*frame[idx]), policy);
             frame[idx] = nullptr;
         }
 
         if(coeff.isZero()){
-            if(coeff.isFloat()) literal_term += coeff;
+            if(coeff.isFloat()) literal_term.add(coeff, policy);
             frame[i] = nullptr;
         }else if(!coeff.isFloat() && coeff.isOne()){
             frame[i] = &factor_var;
         }else if(!coeff.isFloat() && isNumericRoot(factor_var)){
             // Bring positive coefficient under the root: √2 + √2 ⇒ 2√2 ⇒ √8.
-            frame[i] = &scalarMul(coeff.memoise(pool), factor_var, stack, pool);
+            frame[i] = &scalarMul(coeff.memoise(pool, policy), factor_var, stack, pool);
             produced_root = true;
         }else{
-            const Metadata& coeff_node = coeff.memoise(pool);
+            const Metadata& coeff_node = coeff.memoise(pool, policy);
             auto term_frame = stack.frame();
             term_frame.push(coeff_node);
             if(factor_var.type == TypeScalarMul){
@@ -591,6 +592,7 @@ bool collectLikeTerms(NodeStack::Frame& frame, RealValue& literal_term, NodeStac
 /// If `frame` contains any TypeScalarFrac factors, hoist them into a single canonical fraction.
 const Metadata* simplifyMultipliedFractions(
     NodeStack::Frame& frame, RealValue& literal_coeff, NodeStack& stack, NodePool& pool) {
+    const RationalPolicy policy = stack.rationalPolicy();
     const size_t n = frame.size();
     bool has_frac = false;
     for(size_t i = 0; i < n; ++i){
@@ -614,7 +616,7 @@ const Metadata* simplifyMultipliedFractions(
     const Metadata* num;
     {
         auto num_frame = stack.frame();
-        if(literal_coeff.isFloat() || !literal_coeff.isOne()) num_frame.push(literal_coeff.memoise(pool));
+        if(literal_coeff.isFloat() || !literal_coeff.isOne()) num_frame.push(literal_coeff.memoise(pool, policy));
         for(size_t i = 0; i < n; ++i){
             if(frame[i]->type == TypeScalarFrac)
                 num_frame.push(*BinaryNode::downcast(*frame[i]).lhs);
@@ -965,23 +967,24 @@ void recordZeroAnnihilatedSingularity(const Metadata& f, NodeStack& stack, NodeP
 
 /// Core canonicalisation of an already-flattened MUL frame.
 const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, NodePool& pool) {
-    MulFoldInfo fold = foldMulNumbers(frame);
+    const RationalPolicy policy = stack.rationalPolicy();
+    MulFoldInfo fold = foldMulNumbers(frame, policy);
     RealValue& literal_coeff = fold.coeff;
     if(literal_coeff.isZero()){
         if(!literal_coeff.isFloat()){
             for(const Metadata* f : frame.span())
                 recordZeroAnnihilatedSingularity(*f, stack, pool);
         }
-        return literal_coeff.memoise(pool);
+        return literal_coeff.memoise(pool, policy);
     }
 
     if(fold.has_numeric_root){
         foldIrrationalFactors(frame, literal_coeff, pool);
-        if(literal_coeff.isZero()) return literal_coeff.memoise(pool);
+        if(literal_coeff.isZero()) return literal_coeff.memoise(pool, policy);
     }
 
     const bool collected_bases = collectLikeBases(frame, literal_coeff, stack, pool);
-    if(literal_coeff.isZero()) return literal_coeff.memoise(pool);
+    if(literal_coeff.isZero()) return literal_coeff.memoise(pool, policy);
 
     // Re-fold numeric roots only if collectLikeBases modified the frame (e.g. created a new root).
     if(collected_bases){
@@ -1043,9 +1046,9 @@ const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, 
                 scalarCos(scalarAdd(a, b, stack, pool), stack, pool),
                 stack, pool);
             if(sum.type == TypeZero) return Integer::getStaticMemoisedPositive(0);
-            literal_coeff.mulNode(Rational::getStaticMemoisedPositive(1, 2));
+            literal_coeff.mulNode(Rational::getStaticMemoisedPositive(1, 2), policy);
             auto next_frame = stack.frame();
-            if(literal_coeff.isFloat() || !literal_coeff.isOne()) next_frame.push(literal_coeff.memoise(pool));
+            if(literal_coeff.isFloat() || !literal_coeff.isOne()) next_frame.push(literal_coeff.memoise(pool, policy));
             for(size_t i = 0; i < n_cur; ++i){
                 if(i == first_cos) next_frame.push(sum);
                 else if(i != second_cos) next_frame.push(*frame[i]);
@@ -1079,7 +1082,7 @@ const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, 
         }
 
         if(first_add_idx < n_cur){
-            const Metadata* coeff_node = (!literal_coeff.isFloat() && literal_coeff.isOne()) ? nullptr : &literal_coeff.memoise(pool);
+            const Metadata* coeff_node = (!literal_coeff.isFloat() && literal_coeff.isOne()) ? nullptr : &literal_coeff.memoise(pool, policy);
 
             if(can_direct_expand && num_adds >= 2){
                 // Copy non-ADD factors into a small stack buffer before opening sum_frame.
@@ -1142,12 +1145,12 @@ const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, 
 
     const size_t remaining = frame.size();
     const bool unit_exact = !literal_coeff.isFloat() && literal_coeff.isOne();
-    if(remaining == 0) return literal_coeff.memoise(pool);
+    if(remaining == 0) return literal_coeff.memoise(pool, policy);
     if(remaining == 1 && unit_exact) return *frame[0];
 
     if(!unit_exact){
         // Canonical invariant: numeric coefficient is always at index 0 of TypeScalarMul.
-        const Metadata& coeff_node = literal_coeff.memoise(pool);
+        const Metadata& coeff_node = literal_coeff.memoise(pool, policy);
         auto out_frame = stack.frame();
         out_frame.push(coeff_node);
         for(size_t j = 0; j < remaining; ++j)
@@ -1160,13 +1163,14 @@ const Metadata& canonicaliseMulFrame(NodeStack::Frame& frame, NodeStack& stack, 
 
 /// Core canonicalisation of an already-flattened ADD frame.
 const Metadata& canonicaliseAddFrame(NodeStack::Frame& frame, NodeStack& stack, NodePool& pool) {
-    AddFoldInfo fold = foldAddNumbers(frame);
+    const RationalPolicy policy = stack.rationalPolicy();
+    AddFoldInfo fold = foldAddNumbers(frame, policy);
     RealValue& literal_term = fold.term;
 
     while(collectLikeTerms(frame, literal_term, stack, pool)) {}
 
     if(!literal_term.isZero() || (literal_term.isFloat() && frame.size() == 0))
-        frame.push(literal_term.memoise(pool));
+        frame.push(literal_term.memoise(pool, policy));
 
     const size_t remaining = frame.size();
     if(remaining == 0) return Integer::getStaticMemoisedPositive(0);
@@ -1220,6 +1224,12 @@ const Metadata& scalarSub(const Metadata& lhs, const Metadata& rhs, NodeStack& s
 }
 
 const Metadata& scalarReciprocal(const Metadata& arg, NodeStack& stack, NodePool& pool) {
+    const RationalPolicy policy = stack.rationalPolicy();
+    if(policy != RationalPolicy::ArbitraryPrecision && isNumber(arg.type) && arg.type != TypeZero){
+        RealValue v = RealValue::fromNode(arg, policy);
+        v.invert(policy);
+        return v.memoise(pool, policy);
+    }
     return scalarPow(arg, Integer::getStaticMemoisedNegative(1), stack, pool);
 }
 
@@ -1232,21 +1242,28 @@ const Metadata& scalarSqrt(const Metadata& arg, NodeStack& stack, NodePool& pool
 }
 
 const Metadata& scalarAdd(const Metadata& lhs, const Metadata& rhs, NodeStack& stack, NodePool& pool) {
-    if(lhs.type == TypeZero) return rhs;
-    if(rhs.type == TypeZero) return lhs;
+    const RationalPolicy policy = stack.rationalPolicy();
+    if(policy == RationalPolicy::ArbitraryPrecision){
+        if(lhs.type == TypeZero) return rhs;
+        if(rhs.type == TypeZero) return lhs;
+    }
 
     const bool l_num = isNumber(lhs.type);
     const bool r_num = isNumber(rhs.type);
     if(l_num && r_num){
-        RealValue sum = RealValue::fromNode(lhs);
-        sum.addNode(rhs);
-        return sum.memoise(pool);
+        RealValue sum = RealValue::fromNode(lhs, policy);
+        sum.addNode(rhs, policy);
+        return sum.memoise(pool, policy);
     }
+
+    if(lhs.type == TypeZero) return rhs;
+    if(rhs.type == TypeZero) return lhs;
 
     auto isSimpleAddAtom = [](Type t) noexcept {
         return t != TypeScalarAdd && t != TypeScalarMul && t != TypeScalarFrac;
     };
-    if(&lhs != &rhs && isSimpleAddAtom(lhs.type) && isSimpleAddAtom(rhs.type)){
+    if(&lhs != &rhs && isSimpleAddAtom(lhs.type) && isSimpleAddAtom(rhs.type) &&
+       (policy == RationalPolicy::ArbitraryPrecision || (!l_num && !r_num))){
         const Metadata* pair[2] = {&lhs, &rhs};
         return Nary::memoiseNaryUnordered<TypeScalarAdd>(std::span<const Metadata* const>(pair, 2), pool);
     }
@@ -1256,12 +1273,13 @@ const Metadata& scalarAdd(const Metadata& lhs, const Metadata& rhs, NodeStack& s
 }
 
 const Metadata& scalarMul(const Metadata& lhs, const Metadata& rhs, NodeStack& stack, NodePool& pool) {
+    const RationalPolicy policy = stack.rationalPolicy();
     const bool l_num = isNumber(lhs.type);
     const bool r_num = isNumber(rhs.type);
     if(l_num && r_num){
-        RealValue prod = RealValue::fromNode(lhs);
-        prod.mulNode(rhs);
-        return prod.memoise(pool);
+        RealValue prod = RealValue::fromNode(lhs, policy);
+        prod.mulNode(rhs, policy);
+        return prod.memoise(pool, policy);
     }
 
     if(lhs.type == TypeZero){
@@ -1283,12 +1301,12 @@ const Metadata& scalarMul(const Metadata& lhs, const Metadata& rhs, NodeStack& s
     auto isSimpleMulAtom = [](Type t) noexcept {
         return t != TypeScalarAdd && t != TypeScalarMul && t != TypeScalarFrac && t != TypeScalarPower;
     };
-    if(l_num && isSimpleMulAtom(rhs.type)){
+    if(l_num && isSimpleMulAtom(rhs.type) && policy == RationalPolicy::ArbitraryPrecision){
         // Canonical invariant: numeric coefficient at index 0.
         const Metadata* pair[2] = {&lhs, &rhs};
         return Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(pair, 2), pool);
     }
-    if(r_num && isSimpleMulAtom(lhs.type)){
+    if(r_num && isSimpleMulAtom(lhs.type) && policy == RationalPolicy::ArbitraryPrecision){
         const Metadata* pair[2] = {&rhs, &lhs};
         return Nary::memoiseNaryUnordered<TypeScalarMul>(std::span<const Metadata* const>(pair, 2), pool);
     }
@@ -1305,7 +1323,14 @@ const Metadata& scalarMul(const Metadata& lhs, const Metadata& rhs, NodeStack& s
 
 const Metadata& scalarAdd(std::span<const Metadata* const> args, NodeStack& stack, NodePool& pool) {
     if(args.empty()) [[unlikely]] return Integer::getStaticMemoisedPositive(0);
-    if(args.size() == 1) [[unlikely]] return *args[0];
+    if(args.size() == 1) [[unlikely]] {
+        const RationalPolicy policy = stack.rationalPolicy();
+        if(policy != RationalPolicy::ArbitraryPrecision && isNumber(args[0]->type)){
+            RealValue v = RealValue::fromNode(*args[0], policy);
+            return v.memoise(pool, policy);
+        }
+        return *args[0];
+    }
 
     auto work = stack.frame();
     flattenCommutativeInto<TypeScalarAdd>(args, stack, work);
@@ -1314,7 +1339,14 @@ const Metadata& scalarAdd(std::span<const Metadata* const> args, NodeStack& stac
 
 const Metadata& scalarMul(std::span<const Metadata* const> args, NodeStack& stack, NodePool& pool) {
     if(args.empty()) [[unlikely]] return Integer::getStaticMemoisedPositive(1);
-    if(args.size() == 1) [[unlikely]] return *args[0];
+    if(args.size() == 1) [[unlikely]] {
+        const RationalPolicy policy = stack.rationalPolicy();
+        if(policy != RationalPolicy::ArbitraryPrecision && isNumber(args[0]->type)){
+            RealValue v = RealValue::fromNode(*args[0], policy);
+            return v.memoise(pool, policy);
+        }
+        return *args[0];
+    }
 
     auto work = stack.frame();
     flattenCommutativeInto<TypeScalarMul>(args, stack, work);
