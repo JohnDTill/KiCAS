@@ -1134,13 +1134,21 @@ void RealValue::addRat64(uint64_t num, uint64_t den) {
                 const U64Checked res = tryAddProductsU64(a.num, den, num, a.den);
                 if(res.ok){ setRatU64Unreduced<RhsNeg>(res.val, new_den_128.lo); return; }
             }
-            reduce();
-            if(tag != same_r64){ addRat64<RhsNeg, Policy>(num, den); return; }
-            const Rat64Data ra = s.r64;
-            const uint64_t g = std::gcd(ra.den, den);
-            const uint64_t a_den_g = ra.den / g;
+            const uint64_t ga = std::gcd(a.num, a.den);
+            const uint64_t ra_num = a.num / ga;
+            const uint64_t ra_den = a.den / ga;
+            if(ra_den == 1ULL){
+                const U128 p = mulU64(ra_num, den);
+                const uint64_t lo = p.lo + num;
+                const uint64_t hi = p.hi + (lo < p.lo ? 1ULL : 0ULL);
+                if(hi == 0ULL) [[likely]] setRatU64Unreduced<RhsNeg>(lo, den);
+                else setRatU128<Policy>(hi, lo, den, RhsNeg);
+                return;
+            }
+            const uint64_t g = std::gcd(ra_den, den);
+            const uint64_t a_den_g = ra_den / g;
             const uint64_t b_den_g = den / g;
-            const U64Checked res = tryAddProductsU64(ra.num, b_den_g, num, a_den_g);
+            const U64Checked res = tryAddProductsU64(ra_num, b_den_g, num, a_den_g);
             if(res.ok){
                 uint64_t new_num = res.val;
                 const uint64_t g2 = std::gcd(new_num, g);
@@ -1149,6 +1157,7 @@ void RealValue::addRat64(uint64_t num, uint64_t den) {
                 const U128 red_den = mulU64(a_den_g, den_div_g2);
                 if(red_den.hi == 0ULL){ setRatU64Unreduced<RhsNeg>(new_num, red_den.lo); return; }
             }
+            s.r64 = Rat64Data{ra_num, ra_den};
             addRatU64ToBig<Policy>(num, den, RhsNeg);
             return;
         }
@@ -1173,13 +1182,27 @@ void RealValue::addRat64(uint64_t num, uint64_t den) {
                     return;
                 }
             }
-            reduce();
-            if(tag != opp_r64){ addRat64<RhsNeg, Policy>(num, den); return; }
-            const Rat64Data ra = s.r64;
-            const uint64_t g = std::gcd(ra.den, den);
-            const uint64_t a_den_g = ra.den / g;
+            const uint64_t ga = std::gcd(a.num, a.den);
+            const uint64_t ra_num = a.num / ga;
+            const uint64_t ra_den = a.den / ga;
+            if(ra_den == 1ULL){
+                const U128 p = mulU64(ra_num, den);
+                if(p.hi == 0ULL) [[likely]] {
+                    if(p.lo > num) setRatU64Unreduced<!RhsNeg>(p.lo - num, den);
+                    else if(p.lo < num) setRatU64Unreduced<RhsNeg>(num - p.lo, den);
+                    else setZero();
+                    return;
+                }
+                const uint64_t hi = p.hi - (p.lo < num ? 1ULL : 0ULL);
+                const uint64_t lo = p.lo - num;
+                if(hi == 0ULL) setRatU64Unreduced<!RhsNeg>(lo, den);
+                else setRatU128<Policy>(hi, lo, den, !RhsNeg);
+                return;
+            }
+            const uint64_t g = std::gcd(ra_den, den);
+            const uint64_t a_den_g = ra_den / g;
             const uint64_t b_den_g = den / g;
-            const U64SignedChecked res = trySubProductsU64(ra.num, b_den_g, num, a_den_g, !RhsNeg);
+            const U64SignedChecked res = trySubProductsU64(ra_num, b_den_g, num, a_den_g, !RhsNeg);
             if(res.ok){
                 uint64_t new_num = res.val;
                 if(new_num == 0){ setZero(); return; }
@@ -1193,6 +1216,7 @@ void RealValue::addRat64(uint64_t num, uint64_t den) {
                     return;
                 }
             }
+            s.r64 = Rat64Data{ra_num, ra_den};
             addRatU64ToBig<Policy>(num, den, RhsNeg);
             return;
         }
@@ -1829,14 +1853,15 @@ void RealValue::mulU64Mag(uint64_t mag) {
             const Rat64Data r = s.r64;
             const U128 p = mulU64(r.num, mag);
             if(p.hi == 0ULL) [[likely]] { s.r64.num = p.lo; tag = Tag::Rat64Pos; return; }
-            reduce();
-            if(tag != same_r64){ mulU64Mag<RhsNeg, Policy>(mag); return; }
-            const Rat64Data rr = s.r64;
-            const uint64_t g = std::gcd(mag, rr.den);
-            const uint64_t new_den = rr.den / g;
-            const U128 p_red = mulU64(rr.num, mag / g);
+            const uint64_t gr = std::gcd(r.num, r.den);
+            const uint64_t rr_num = r.num / gr;
+            const uint64_t rr_den = r.den / gr;
+            const uint64_t g = std::gcd(mag, rr_den);
+            const uint64_t new_den = rr_den / g;
+            const U128 p_red = mulU64(rr_num, mag / g);
             if(new_den == 1ULL){ setU128NonZero<false>(p_red.hi, p_red.lo); return; }
             if(p_red.hi == 0ULL){ setRatU64Unreduced<false>(p_red.lo, new_den); return; }
+            s.r64 = Rat64Data{rr_num, rr_den};
             mulU64ToBig<Policy>(mag, RhsNeg);
             return;
         }
@@ -1856,14 +1881,15 @@ void RealValue::mulU64Mag(uint64_t mag) {
             const Rat64Data r = s.r64;
             const U128 p = mulU64(r.num, mag);
             if(p.hi == 0ULL) [[likely]] { s.r64.num = p.lo; tag = Tag::Rat64Neg; return; }
-            reduce();
-            if(tag != opp_r64){ mulU64Mag<RhsNeg, Policy>(mag); return; }
-            const Rat64Data rr = s.r64;
-            const uint64_t g = std::gcd(mag, rr.den);
-            const uint64_t new_den = rr.den / g;
-            const U128 p_red = mulU64(rr.num, mag / g);
+            const uint64_t gr = std::gcd(r.num, r.den);
+            const uint64_t rr_num = r.num / gr;
+            const uint64_t rr_den = r.den / gr;
+            const uint64_t g = std::gcd(mag, rr_den);
+            const uint64_t new_den = rr_den / g;
+            const U128 p_red = mulU64(rr_num, mag / g);
             if(new_den == 1ULL){ setU128NonZero<true>(p_red.hi, p_red.lo); return; }
             if(p_red.hi == 0ULL){ setRatU64Unreduced<true>(p_red.lo, new_den); return; }
+            s.r64 = Rat64Data{rr_num, rr_den};
             mulU64ToBig<Policy>(mag, RhsNeg);
             return;
         }
@@ -1995,18 +2021,19 @@ void RealValue::mulRat64(uint64_t num, uint64_t den) {
                 setRatU64Unreduced<false>(raw_num.lo, raw_den.lo);
                 return;
             }
-            reduce();
+            const uint64_t ga = std::gcd(a.num, a.den);
+            const uint64_t ra_num = a.num / ga;
+            const uint64_t ra_den = a.den / ga;
             const uint64_t g0 = std::gcd(num, den);
             const uint64_t rnum = num / g0;
             const uint64_t rden = den / g0;
-            if(tag != same_r64){ mulRat64<RhsNeg, Policy>(rnum, rden); return; }
-            const Rat64Data ra = s.r64;
-            const uint64_t g1 = std::gcd(ra.num, rden);
-            const uint64_t g2 = std::gcd(rnum, ra.den);
-            const U128 new_den = mulU64(ra.den / g2, rden / g1);
-            const U128 new_num = mulU64(ra.num / g1, rnum / g2);
+            const uint64_t g1 = std::gcd(ra_num, rden);
+            const uint64_t g2 = std::gcd(rnum, ra_den);
+            const U128 new_den = mulU64(ra_den / g2, rden / g1);
+            const U128 new_num = mulU64(ra_num / g1, rnum / g2);
             if(new_den.hi == 0ULL && new_den.lo == 1ULL){ setU128NonZero<false>(new_num.hi, new_num.lo); return; }
             if((new_den.hi | new_num.hi) == 0ULL){ setRatU64Unreduced<false>(new_num.lo, new_den.lo); return; }
+            s.r64 = Rat64Data{ra_num, ra_den};
             mulRatU64ToBig<Policy>(rnum, rden, RhsNeg);
             return;
         }
@@ -2022,18 +2049,19 @@ void RealValue::mulRat64(uint64_t num, uint64_t den) {
                 setRatU64Unreduced<true>(raw_num.lo, raw_den.lo);
                 return;
             }
-            reduce();
+            const uint64_t ga = std::gcd(a.num, a.den);
+            const uint64_t ra_num = a.num / ga;
+            const uint64_t ra_den = a.den / ga;
             const uint64_t g0 = std::gcd(num, den);
             const uint64_t rnum = num / g0;
             const uint64_t rden = den / g0;
-            if(tag != opp_r64){ mulRat64<RhsNeg, Policy>(rnum, rden); return; }
-            const Rat64Data ra = s.r64;
-            const uint64_t g1 = std::gcd(ra.num, rden);
-            const uint64_t g2 = std::gcd(rnum, ra.den);
-            const U128 new_den = mulU64(ra.den / g2, rden / g1);
-            const U128 new_num = mulU64(ra.num / g1, rnum / g2);
+            const uint64_t g1 = std::gcd(ra_num, rden);
+            const uint64_t g2 = std::gcd(rnum, ra_den);
+            const U128 new_den = mulU64(ra_den / g2, rden / g1);
+            const U128 new_num = mulU64(ra_num / g1, rnum / g2);
             if(new_den.hi == 0ULL && new_den.lo == 1ULL){ setU128NonZero<true>(new_num.hi, new_num.lo); return; }
             if((new_den.hi | new_num.hi) == 0ULL){ setRatU64Unreduced<true>(new_num.lo, new_den.lo); return; }
+            s.r64 = Rat64Data{ra_num, ra_den};
             mulRatU64ToBig<Policy>(rnum, rden, RhsNeg);
             return;
         }
