@@ -439,3 +439,58 @@ TEST_CASE("RealValue and scalarAdd RationalPolicy modes") {
     }
     LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
 }
+
+TEST_CASE("RealValue: Rat32 promoted to Rat64 does not infinitely recurse after reduce()", "[real_value][overflow]") {
+    {
+        NodePool pool;
+        const uint64_t big_num = 0x000332999e769a93ULL;
+        const uint64_t big_den = 0x00005afa0cad2e40ULL;  // > 2^46 so den * 1000000 overflows u64
+        const uint64_t big_int = (1ULL << 62) + 3ULL;
+
+        const Metadata& r32_pos = Rational::memoiseRationalPositive(NativeRational(1ULL, 1000000ULL), pool);
+        const Metadata& r32_neg = Rational::memoiseRationalNegative(NativeRational(1ULL, 1000000ULL), pool);
+        const Metadata& r64_pos = Rational::memoiseRationalPositive(NativeRational(big_num, big_den), pool);
+        const Metadata& r64_neg = Rational::memoiseRationalNegative(NativeRational(big_num, big_den), pool);
+        const Metadata& i64_pos = Integer::memoiseIntPositive(big_int, pool);
+        const Metadata& i64_neg = Integer::memoiseIntNegative(big_int, pool);
+
+        auto approxEq = [](double a, double b) {
+            return std::abs(a - b) <= 1e-12 * std::max(1.0, std::abs(b));
+        };
+
+        for(RationalPolicy policy : {RationalPolicy::ArbitraryPrecision, RationalPolicy::ConvertOnOverflow}){
+            // addRat64: same-sign and opposite-sign
+            RealValue a1 = RealValue::fromNode(r32_pos, policy);
+            a1.addNode(r64_pos, policy);
+            REQUIRE(approxEq(static_cast<double>(a1.toFloat()), 1e-6 + static_cast<double>(big_num) / static_cast<double>(big_den)));
+
+            RealValue a2 = RealValue::fromNode(r32_pos, policy);
+            a2.addNode(r64_neg, policy);
+            REQUIRE(approxEq(static_cast<double>(a2.toFloat()), 1e-6 - static_cast<double>(big_num) / static_cast<double>(big_den)));
+
+            RealValue a3 = RealValue::fromNode(r32_neg, policy);
+            a3.addNode(r64_pos, policy);
+            REQUIRE(approxEq(static_cast<double>(a3.toFloat()), -1e-6 + static_cast<double>(big_num) / static_cast<double>(big_den)));
+
+            // mulU64Mag: same-sign and opposite-sign (use a Rat32 whose num * big_int overflows u64)
+            const Metadata& r32_big_num = Rational::memoiseRationalPositive(NativeRational(7ULL, 3ULL), pool);
+            RealValue m1 = RealValue::fromNode(r32_big_num, policy);
+            m1.mulNode(i64_pos, policy);
+            REQUIRE(approxEq(static_cast<double>(m1.toFloat()), (7.0 / 3.0) * static_cast<double>(big_int)));
+
+            RealValue m2 = RealValue::fromNode(r32_big_num, policy);
+            m2.mulNode(i64_neg, policy);
+            REQUIRE(approxEq(static_cast<double>(m2.toFloat()), -(7.0 / 3.0) * static_cast<double>(big_int)));
+
+            // mulRat64: same-sign and opposite-sign
+            RealValue m3 = RealValue::fromNode(r32_pos, policy);
+            m3.mulNode(r64_pos, policy);
+            REQUIRE(approxEq(static_cast<double>(m3.toFloat()), 1e-6 * (static_cast<double>(big_num) / static_cast<double>(big_den))));
+
+            RealValue m4 = RealValue::fromNode(r32_pos, policy);
+            m4.mulNode(r64_neg, policy);
+            REQUIRE(approxEq(static_cast<double>(m4.toFloat()), -1e-6 * (static_cast<double>(big_num) / static_cast<double>(big_den))));
+        }
+    }
+    LEAK_CHECK_REQUIRE(isAllGmpMemoryFreed_resetIfNot());
+}
